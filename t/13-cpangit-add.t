@@ -118,6 +118,19 @@ subtest 'unpack distributions for local editing' => sub {
    is($other->get_path($module_path)->[0]->content, $pm, 'source file committed on other branch');
    is($reopened->head->target->id, $head, 'checked-out branch still has no new commit');
 
+   my $target= $pan->create_archive_tree('target');
+   my $other_author= 'O/OT/OTHER/Regression-Private-9.00.tar.gz';
+   $target->index_distribution($other_author, { 'Regression::Private' => '9.00' });
+   {
+      my @warnings;
+      Log::Any::Adapter->set({ lexically => \my $guard }, 'Capture', text => \@warnings, log_level => 'warning');
+      $target->import_dist($pan->get_archive_tree('source'), $upstream);
+      like(join("\n", @warnings), qr/Packages claimed by \Q$upstream\E.* in source: Regression::Private$/m,
+         'importing from a peer without an upstream warns about the unindexed claim');
+   }
+   is($target->get_module_dist('Regression::Private'), $other_author, 'import preserves the existing provider');
+   is($target->get_module_dist('Regression::Example'), $upstream, 'import registers the indexed package');
+
    my $now= strftime("%a, %d %b %Y %H:%M:%S GMT", gmtime);
    my $index_text= "Last-Updated: $now\n\nRegression::Example 1.00 $upstream\n";
    gzip \$index_text => \my $index_gz or die 'gzip failed';

@@ -1,6 +1,9 @@
   - cpangit-add
      - New feature `--local` imports a dist to L/LO/LOCAL for customization
        and sets this local version as the provider for the contained modules.
+  - When importing a dist into a branch, warn if it provides modules which
+    were not indexed at the source.  This could be a sign that it is
+    violating namespace permissions.
 
 0.006 - 2026-10-29
   - Server:

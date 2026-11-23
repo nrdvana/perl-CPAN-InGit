@@ -339,6 +339,8 @@ sub meta_path_for_dist($self, $author_path) {
 Fetch an C<$author_path> from another tree, and update the module index to assign ownership of
 the same modules as this dist had in the other tree.  The tree is written, but not committed.
 This can change ownership of modules to this dist from another dist that claimed them.
+Warn about packages the archive claims that the peer index does not register for
+this distribution.
 
 =cut
 
@@ -357,10 +359,24 @@ sub import_dist($self, $peer, $author_path, %options) {
       croak "$dist_path already exists with different content"
          unless $existing_ent->[0]->id eq $distfile_ent->[0]->id;
    }
-   $self->set_path($dist_path, $distfile_ent->[0], mode => $distfile_ent->[1]);
    my $modules_registered= $peer->package_details->{by_dist}{$author_path};
+   my %versions= map { $_->[0] => $_->[1] } @{ $modules_registered // [] };
+   if ($log->is_warn) {
+      my $bytes= $distfile_ent->[0]->content;
+      my $meta= eval {
+         # Package inspection is advisory; an unreadable archive can still be copied.
+         local $Archive::Tar::WARN= 0;
+         ($self->inspect_distfile($author_path, \$bytes))[2];
+      };
+      if ($meta) {
+         my @unindexed= sort grep !exists $versions{$_}, keys %{ $meta->{provides} };
+         $log->warn("Packages claimed by $author_path but missing from the index for this distribution in "
+            .$peer->name.': '.join(', ', @unindexed)) if @unindexed;
+      }
+   }
+   $self->set_path($dist_path, $distfile_ent->[0], mode => $distfile_ent->[1]);
    if ($modules_registered) {
-      $self->index_distribution($author_path, { map { $_->[0] => $_->[1] } @$modules_registered });
+      $self->index_distribution($author_path, \%versions);
    }
    my $meta_path= $self->meta_path_for_dist($author_path);
    my $meta_ent= $peer->get_path($meta_path);
