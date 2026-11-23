@@ -15,7 +15,6 @@ use Scalar::Util 'refaddr', 'blessed';
 use JSON::PP;
 use Time::Piece;
 use Log::Any '$log';
-use Archive::Tar;
 use IO::Compress::Gzip qw( gzip $GzipError );
 use CPAN::InGit;
 use File::ShareDir ();
@@ -466,9 +465,10 @@ allowing distributions to be unpacked within the git repo, but served as .tar.gz
 
 sub serve_author_file($c) {
    return undef unless $c->check_tree_exists;
-   my $path= 'authors/id/'.$c->stash->{author_path};
+   my $author_path= $c->stash->{author_path};
    # cpanm adds extra '/' when the path name doesn't match the expected A/AU/AUTHOR format
-   $path =~ s,//+,/,g;
+   $author_path =~ s,//+,/,g;
+   my $path= "authors/id/$author_path";
    my ($basename)= ($path =~ m,([^/]+)\z,);
    # Does the exact file exist?
    my $ent= $c->archive_tree->get_path($path);
@@ -481,21 +481,17 @@ sub serve_author_file($c) {
          $c->render(status => 403, text => 'not a file');
       }
    }
+   elsif ($c->archive_tree->get_unpacked_dist_tree($author_path)) {
+      my $archive= $c->archive_tree->get_distfile($author_path);
+      $c->res->headers->content_type('application/gzip');
+      $c->res->headers->content_disposition(qq{attachment; filename="$basename"});
+      $c->render(data => $$archive);
+   }
    elsif ($path =~ /(.*?)\.gz\z/
       && ($ent= $c->archive_tree->get_path($1)) && $ent->[0]->is_blob
    ) {
       $c->log->debug("Path $1 is ".$ent->[0]->id.', will gzip it');
       $c->render_gzipped($ent->[0]->content, $basename);
-   }
-   elsif ($path =~ /(.*?)\.tar\.gz\z/
-      # Don't auto-tar trees that don't look like distributions
-      && ($ent= $c->archive_tree->get_path("$1.meta")) && $ent->[0]->is_blob
-      && ($ent= $c->archive_tree->get_path($1)) && $ent->[0]->is_tree
-   ) {
-      $c->log->debug("Path $1 is ".$ent->[0]->id.', will tar+gzip it');
-      my $tar= Archive::Tar->new;
-      $c->cpan_repo->add_git_tree_to_tar($tar, substr($basename, 0, -7), $ent->[0]);
-      $c->render_gzipped($tar->write, $basename);
    }
    else {
       $c->render(status => 404, text => 'No such path in branch');

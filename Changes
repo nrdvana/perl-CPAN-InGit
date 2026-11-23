@@ -1,3 +1,7 @@
+  - cpangit-add
+     - New feature `--local` imports a dist to L/LO/LOCAL for customization
+       and sets this local version as the provider for the contained modules.
+
 0.006 - 2026-10-29
   - Server:
      - Fix ability to run Mojo server mounted at a deeper path than '/'

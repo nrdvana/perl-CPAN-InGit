@@ -90,26 +90,35 @@ sub BUILD($self, $args, @) {
 =cut
 
 sub get_path($self, $path) {
+   if ($self->use_workdir) {
+      my $ent= $self->git_repo->index->find($path);
+      return [ $ent->blob, $ent->mode ] if $ent;
+   }
    if ($self->has_changes) {
       if (keys $self->_changes->%*) {
          my $node= $self->_changes;
-         my @path= split '/', $path;
-         my $basename= pop @path;
-         for (@path) {
-            $node= $node->{$_} if defined $node;
+         for (split '/', $path) {
+            return undef unless ref $node eq 'HASH';
+            if (!exists $node->{$_}) {
+               undef $node;
+               last;
+            }
+            $node= $node->{$_};
+            return undef unless defined $node;
          }
-         return $node->{$basename} if ref $node eq 'HASH' && $node->{$basename};
-      }
-      if ($self->use_workdir) {
-         my $ent= $self->git_repo->index->find($path);
-         return [ $ent->blob, $ent->mode ]
-            if $ent;
+         return $node if ref $node eq 'ARRAY';
+         if (ref $node eq 'HASH') {
+            my $entry= $self->tree && $self->tree->entry_bypath($path);
+            my $base= $entry && $entry->file_mode == 0040000? $entry->object : undef;
+            return [ _assemble_tree($self->git_repo, $base, $node), 0040000 ];
+         }
       }
    }
    if ($self->tree) {
       my $dirent= $self->tree->entry_bypath($path)
          or return undef;
-      return [ $dirent->object, $dirent->file_mode ];
+      return [ $dirent->object, $dirent->file_mode ]
+         unless $self->use_workdir && $dirent->file_mode != 0040000;
    }      
    return undef;
 }
@@ -174,11 +183,53 @@ sub set_path($self, $path, $data, %opts) {
 }
 
 sub _mkfile($path, $scalarref, $mode) {
-   open my $fh, '>', $path or die "open($path): $!";
+   if ($mode == 0120000) {
+      symlink $$scalarref, $path or die "symlink($path): $!";
+      return;
+   }
+   open my $fh, '>:raw', $path or die "open($path): $!";
    $fh->print($$scalarref) or die "write($path): $!";
    $fh->close or die "close($path): $!";
-   chmod($path, $mode) || die "chmod($path, $mode): $!"
+   chmod($mode & 0777, $path) || die "chmod($path, $mode): $!"
       if defined $mode && $mode != 0100644;
+}
+
+=method check_new_paths
+
+  $tree->check_new_paths(@repo_paths);
+
+Check that paths can be added without replacing existing entries. Directories used
+as parents must be real directories. Checks the index and working directory when
+using the checked-out branch.
+
+=cut
+
+sub check_new_paths($self, @paths) {
+   my %existing;
+   if ($self->use_workdir) {
+      for my $entry ($self->git_repo->index->entries) {
+         my $path= $entry->path;
+         $existing{$path}= $entry->mode;
+         $existing{$path} //= 0040000 while $path =~ s{/[^/]+\z}{};
+      }
+   }
+   for my $path (@paths) {
+      my $prefix= '';
+      my @parts= split '/', $path;
+      for my $part (@parts) {
+         $prefix .= length($prefix)? "/$part" : $part;
+         my $mode= $self->use_workdir? $existing{$prefix}
+                  : (get_path($self, $prefix) // [])->[1];
+         if ($self->use_workdir) {
+            my $fullpath= $self->git_repo->workdir.'/'.$prefix;
+            my @st= lstat $fullpath;
+            croak "Cannot add $path; $prefix already exists in the working directory"
+               if @st && ($prefix eq $path || ($st[2] & 0170000) != 0040000);
+         }
+         croak "Cannot add $path; $prefix already exists"
+            if defined $mode && ($prefix eq $path || $mode != 0040000);
+      }
+   }
 }
 
 =method update_tree

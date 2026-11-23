@@ -33,6 +33,11 @@ cpangit-add --branch=my_app Catalyst DBIx::Class
 # The versions are pinned until you request a newer version.
 cpangit-add --branch=my_app Catalyst DBIx::Class Log::Any
 
+# Unpack a distribution into authors/id/L/LO/LOCAL, and update the package
+# index to make this the source for the modules it provides.
+cpangit-add --local Crypt::DES
+cpangit-add --local ./Example-1.00.tar.gz
+
 # Serve your own CPAN
 cpangit-server -l http://localhost:3000 &
 
