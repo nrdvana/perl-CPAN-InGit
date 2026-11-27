@@ -65,6 +65,7 @@
 <body>
   <main id="cpan-index" data-json-url="<%= $json_url %>" data-authors-url="<%= $authors_url %>"
       data-filter="<%= $module_page->{filter} %>" data-tree="<%= $module_page->{tree} %>"
+      data-source-versions="<%= $show_source_versions? 'true' : 'false' %>"
       data-complete="<%= $module_page->{complete}? 'true' : 'false' %>"
       data-next-after="<%= $module_page->{next_after} // '' %>"
       data-previous-before="<%= $module_page->{previous_before} // '' %>">
@@ -72,6 +73,17 @@
     <dl>
       <dt>Commit date</dt><dd id="commit-date"><%= $commit_date // 'Unavailable for this tree' %></dd>
       <dt>02packages.details.txt updated</dt><dd id="index-updated"><%= $index_updated // 'Unknown' %></dd>
+% for my $source (@$sources) {
+      <dt>Source branch</dt>
+      <dd class="source-branch">
+% if ($source->{url}) {
+        <a href="<%= $source->{url} %>"><%= $source->{name} %></a>
+% } else {
+        <%= $source->{name} %>
+% }
+        <span class="source-index-updated">(02packages.details.txt updated <%= ($source->{index} // {})->{updated} // 'Unknown' %>)</span>
+      </dd>
+% }
     </dl>
     <form method="get" id="module-filter-form">
       <label for="module-filter">Filter modules, versions, or distribution paths (case insensitive)</label><br>
@@ -95,11 +107,24 @@
     </div>
     <div class="table-scroll">
       <table>
-        <thead><tr><th scope="col">Module</th><th scope="col">Version</th><th id="cve-column" scope="col" hidden>CVEs</th><th scope="col">Distribution</th></tr></thead>
+        <thead><tr><th scope="col">Module</th><th scope="col">Version</th>
+% if ($show_source_versions) {
+          <th scope="col">Src. Ver.</th>
+% }
+          <th id="cve-column" scope="col" hidden>CVEs</th><th scope="col">Distribution</th></tr></thead>
         <tbody id="module-rows">
 % for my $row ($module_page->{modules}->@*) {
           <tr data-row="<%= JSON::PP->new->encode($row) %>">
             <td><span><%= $row->{name} %></span></td><td><%= $row->{version} %></td>
+% if ($show_source_versions) {
+            <td class="source-version">
+%   if ($row->{review_url}) {
+              <a href="<%= $row->{review_url} %>" target="_blank" rel="noopener"><%= $row->{source_version} %></a>
+%   } else {
+              <%= $row->{source_version} // '' %>
+%   }
+            </td>
+% }
             <td class="cve-reports" hidden></td>
             <td><a href="<%= $authors_url %><%= join '/', map Mojo::Util::url_escape($_), split '/', $row->{path} %>"><%= $row->{path} %></a></td>
           </tr>

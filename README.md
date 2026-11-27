@@ -38,6 +38,13 @@ cpangit-add --branch=my_app Catalyst DBIx::Class Log::Any
 cpangit-add --local Crypt::DES
 cpangit-add --local ./Example-1.00.tar.gz
 
+# Review what would change by upgrading a module to the version found in the
+# branch's import source: prereq changes, new change log entries, and a diff.
+cpangit-diff --branch=my_app DBIx::Class
+
+# Or compare any two distributions
+cpangit-diff A/AU/AUTHOR/Example-1.00.tar.gz ./Example-1.02.tar.gz
+
 # Serve your own CPAN
 cpangit-server -l http://localhost:3000 &
 

@@ -23,6 +23,7 @@ my %WriteMakefileArgs = (
   "EXE_FILES" => [
     "bin/cpangit-add",
     "bin/cpangit-create",
+    "bin/cpangit-diff",
     "bin/cpangit-server"
   ],
   "LICENSE" => "perl",
@@ -34,6 +35,8 @@ my %WriteMakefileArgs = (
     "CPAN::Meta" => "2.150010",
     "CPAN::Meta::Requirements" => 0,
     "Carp" => 0,
+    "Digest::SHA" => 0,
+    "Fcntl" => 0,
     "File::ShareDir" => 0,
     "File::Temp" => 0,
     "FindBin" => 0,
@@ -90,6 +93,8 @@ my %FallbackPrereqs = (
   "CPAN::Meta" => "2.150010",
   "CPAN::Meta::Requirements" => 0,
   "Carp" => 0,
+  "Digest::SHA" => 0,
+  "Fcntl" => 0,
   "File::ShareDir" => 0,
   "File::Spec" => 0,
   "File::Temp" => 0,

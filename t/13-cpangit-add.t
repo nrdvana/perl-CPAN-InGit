@@ -103,7 +103,7 @@ subtest 'unpack distributions for local editing' => sub {
    is($app->get_module_dist('Regression::Bundled'), "$local.tar.gz", 'bundled package uses LOCAL');
    is($app->get_module_version('Regression::Bundled'), '2.50', 'source-index version is retained');
    is($app->get_module_dist('Regression::Private'), undef, 'source-index exclusions are retained');
-   ok($app->get_unpacked_dist_tree("$local.tar.gz"), 'unpacked tree is visible from the staged index');
+   is($app->dist_storage("$local.tar.gz"), q{unpacked}, 'unpacked tree is visible from the staged index');
    like(dies { $app->add_local_dist($upstream, \$archive) }, qr/already exists/, 'repeat import preserves edits');
 
    my $file= "$repodir/Regression-Example-1.00.tar.gz";

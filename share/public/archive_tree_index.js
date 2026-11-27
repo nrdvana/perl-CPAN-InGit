@@ -58,6 +58,21 @@
         tr.append(td);
       }
       if (advisories.length) tr.children[1].title = advisories.flatMap(advisory => advisory.ids).join(', ');
+      if (root.dataset.sourceVersions === 'true') {
+        const td = document.createElement('td');
+        td.className = 'source-version';
+        if (row.review_url) {
+          const link = document.createElement('a');
+          link.textContent = row.source_version;
+          link.href = row.review_url;
+          link.target = '_blank';
+          link.rel = 'noopener';
+          td.append(link);
+        } else {
+          td.textContent = row.source_version ?? '';
+        }
+        tr.append(td);
+      }
       const reports = document.createElement('td');
       reports.className = 'cve-reports';
       reports.hidden = !cveIndex;

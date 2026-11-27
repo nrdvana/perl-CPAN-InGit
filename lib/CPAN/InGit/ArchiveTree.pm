@@ -25,9 +25,8 @@ use Scalar::Util 'blessed';
 use POSIX 'strftime';
 use Archive::Tar;
 use CPAN::Meta 2.150010;
-use File::Temp;
 use IO::Compress::Gzip qw( gzip $GzipError );
-use IO::Uncompress::Unzip qw( $UnzipError );
+use CPAN::InGit::DistTree;
 use JSON::PP;
 use Time::Piece;
 use Log::Any '$log';
@@ -36,8 +35,6 @@ use version ();
 use v5.36;
 
 extends 'CPAN::InGit::MutableTree';
-
-my $dist_ext= qr/(?:zip|tar(?:\.gz|\.bz2|\.xz)?|tgz|tbz2|txz)/;
 
 =attribute name
 
@@ -328,7 +325,8 @@ This is just a simple replacement of file extension that accounts for some speci
 
 sub meta_path_for_dist($self, $author_path) {
    # Replace the archive extension with '.meta'.
-   $author_path =~ s/\.$dist_ext\z//;
+   my (undef, $ext)= CPAN::InGit::DistTree->parse_filename($author_path);
+   $author_path= substr($author_path, 0, -1 - length $ext) if defined $ext;
    return "authors/id/$author_path.meta";
 }
 
@@ -342,12 +340,15 @@ This can change ownership of modules to this dist from another dist that claimed
 Warn about packages the archive claims that the peer index does not register for
 this distribution.
 
+The C<.meta> file of the distribution is copied from the peer as well.  If the peer doesn't
+have one, it is written from the C<META.json> or C<META.yml> found inside the distribution.
+
 =cut
 
 sub import_dist($self, $peer, $author_path, %options) {
    my $dist_path= "authors/id/$author_path";
    my $distfile_ent= $peer->get_path($dist_path);
-   if (!$distfile_ent && $peer->get_unpacked_dist_tree($author_path)) {
+   if (!$distfile_ent && ($peer->dist_storage($author_path) // '') eq 'unpacked') {
       my $bytes= $peer->get_distfile($author_path);
       $distfile_ent= [ Git::Raw::Blob->create($self->git_repo, $$bytes), 0100644 ];
    }
@@ -361,18 +362,15 @@ sub import_dist($self, $peer, $author_path, %options) {
    }
    my $modules_registered= $peer->package_details->{by_dist}{$author_path};
    my %versions= map { $_->[0] => $_->[1] } @{ $modules_registered // [] };
-   if ($log->is_warn) {
-      my $bytes= $distfile_ent->[0]->content;
-      my $meta= eval {
-         # Package inspection is advisory; an unreadable archive can still be copied.
-         local $Archive::Tar::WARN= 0;
-         ($self->inspect_distfile($author_path, \$bytes))[2];
-      };
-      if ($meta) {
-         my @unindexed= sort grep !exists $versions{$_}, keys %{ $meta->{provides} };
-         $log->warn("Packages claimed by $author_path but missing from the index for this distribution in "
-            .$peer->name.': '.join(', ', @unindexed)) if @unindexed;
-      }
+   # Inspection of the archive is advisory; an unreadable archive can still be copied.
+   my $dist= eval {
+      local $Archive::Tar::WARN= 0;
+      $peer->get_dist($author_path);
+   };
+   if ($dist) {
+      my @unindexed= sort grep !exists $versions{$_}, keys %{ $dist->provides };
+      $log->warn("Packages claimed by $author_path but missing from the index for this distribution in "
+         .$peer->name.': '.join(', ', @unindexed)) if @unindexed;
    }
    $self->set_path($dist_path, $distfile_ent->[0], mode => $distfile_ent->[1]);
    if ($modules_registered) {
@@ -382,33 +380,88 @@ sub import_dist($self, $peer, $author_path, %options) {
    my $meta_ent= $peer->get_path($meta_path);
    if ($meta_ent) {
       $self->set_path($meta_path, $meta_ent->[0], mode => $meta_ent->[1]);
+   } elsif ($dist && $dist->meta_source ne 'synthesized') {
+      my $json= $dist->meta->as_string({ version => 2 });
+      $self->set_path($meta_path, \$json);
    } else {
-      # TODO: parse module for META.json and dependnecies
       $log->warn("No META for $author_path");
    }
    return $self;
 }
 
-=method get_unpacked_dist_tree
+=method dist_storage
 
-  my $git_tree= $tree->get_unpacked_dist_tree($author_path);
+  my $storage= $tree->dist_storage($author_path);
 
-Return the Git tree for a generated C<.tar.gz> distribution with a metadata
-sidecar, or C<undef> if no such distribution is stored unpacked.
+Returns C<'archive'> if the distribution is stored in this tree as an archive file,
+C<'unpacked'> if it is stored as a directory of files (plus C<.meta> file) from which a
+C<.tar.gz> can be generated, or C<undef> if this tree does not contain the distribution.
+This never fetches anything from the upstream of a mirror.
 
 =cut
 
-sub get_unpacked_dist_tree($self, $author_path) {
+sub dist_storage($self, $author_path) {
+   my $entry= $self->SUPER::get_path("authors/id/$author_path");
+   return 'archive' if $entry && $entry->[0]->is_blob;
+   return $self->_unpacked_dist_dir($author_path)? 'unpacked' : undef;
+}
+
+# Return the Git::Raw::Tree for a distribution stored as a directory, having the name of
+# a .tar.gz author path without the extension, and a metadata sidecar.
+sub _unpacked_dist_dir($self, $author_path) {
    return undef unless $author_path =~ /\.tar\.gz\z/;
    my $meta= $self->SUPER::get_path($self->meta_path_for_dist($author_path));
    return undef unless $meta && $meta->[0]->is_blob;
-   my $path= 'authors/id/'.substr($author_path, 0, -7);
-   if ($self->use_workdir) {
-      my $entry= $self->git_repo->index->write_tree->entry_bypath($path);
-      return $entry && $entry->file_mode == 0040000? $entry->object : undef;
-   }
-   my $dir= $self->SUPER::get_path($path);
+   my $dir= $self->SUPER::get_path('authors/id/'.substr($author_path, 0, -7));
    return $dir && $dir->[0]->is_tree? $dir->[0] : undef;
+}
+
+=method get_dist
+
+  my $dist= $tree->get_dist($author_path, %options);
+
+Return a L<CPAN::InGit::DistTree> for browsing, inspecting, or comparing the files of a
+distribution, or C<undef> if this tree does not contain the distribution.  An archive file is
+unpacked the first time it is requested and cached in L<CPAN::InGit/dist_cache_repo>.
+This dies if the archive can't be unpacked.
+
+Options:
+
+=over
+
+=item fetch
+
+For a L<MirrorTree|CPAN::InGit::MirrorTree> which lacks the distribution, download it
+from upstream and unpack it into the cache, without adding the archive to the mirror.
+
+=back
+
+=cut
+
+sub get_dist($self, $author_path, %options) {
+   my ($name)= CPAN::InGit::DistTree->parse_filename($author_path)
+      or return undef;
+   my $repo= $self->parent;
+   my ($tree, $storage);
+   my $entry= $self->SUPER::get_path("authors/id/$author_path");
+   if ($entry && $entry->[0]->is_blob) {
+      my $blob= $entry->[0];
+      $storage= 'archive';
+      $tree= $repo->cached_dist_tree('blob/'.$blob->id, sub {
+         $log->debug("Unpacking $author_path into dist cache");
+         CPAN::InGit::DistTree->new_from_archive(
+            parent => $repo, filename => $author_path, data => \($blob->content)
+         )->tree;
+      });
+   } elsif ($tree= $self->_unpacked_dist_dir($author_path)) {
+      $storage= 'unpacked';
+   } else {
+      return undef;
+   }
+   return CPAN::InGit::DistTree->new(
+      parent => $repo, tree => $tree, name => $name,
+      author_path => $author_path, storage => $storage,
+   );
 }
 
 =method get_distfile
@@ -424,7 +477,7 @@ Mirrors can fetch the archive without adding it to the tree.
 sub get_distfile($self, $author_path) {
    my $entry= $self->SUPER::get_path("authors/id/$author_path");
    return \$entry->[0]->content if $entry && $entry->[0]->is_blob;
-   my $tree= $self->get_unpacked_dist_tree($author_path) // return undef;
+   my $tree= $self->_unpacked_dist_dir($author_path) // return undef;
    my ($name)= $author_path =~ m{([^/]+)\.tar\.gz\z};
    my $tar= Archive::Tar->new;
    $self->parent->add_git_tree_to_tar($tar, $name, $tree);
@@ -469,8 +522,14 @@ packages and versions when importing from a known manifest.
 =cut
 
 sub add_local_dist($self, $filename, $bytes, %options) {
-   my ($name, $files, $meta)= $self->inspect_distfile($filename, $bytes);
-   my $provides= $meta->{provides};
+   my $dist= CPAN::InGit::DistTree->new_from_archive(
+      parent => $self->parent, filename => $filename, data => $bytes
+   );
+   # The files might get written to a working directory
+   $dist->check_symlinks;
+   my $name= $dist->name;
+   my $meta= $dist->meta->as_struct({ version => 2 });
+   my $provides= $meta->{provides}= { %{ $dist->provides } };
    my $versions= $options{versions} // { map { $_ => $provides->{$_}{version} } keys %$provides };
    for my $pkg (keys %$versions) {
       croak "Invalid package index entry in $filename"
@@ -485,191 +544,31 @@ sub add_local_dist($self, $filename, $bytes, %options) {
    for my $pkg (keys %$provides) {
       if (!exists $versions->{$pkg}) {
          delete $provides->{$pkg};
-      } elsif (defined $versions->{$pkg}) {
-         $provides->{$pkg}{version}= $versions->{$pkg};
       } else {
-         delete $provides->{$pkg}{version};
+         $provides->{$pkg}= { %{ $provides->{$pkg} } };
+         if (defined $versions->{$pkg}) {
+            $provides->{$pkg}{version}= $versions->{$pkg};
+         } else {
+            delete $provides->{$pkg}{version};
+         }
       }
    }
    my $json= CPAN::Meta->new($meta)->as_string({ version => 2 });
    $self->package_details; # Read the current index before adding any files.
    $log->info("Unpacking $filename as $author_path");
-   $self->set_path("$root/$_", $files->{$_}[0], mode => $files->{$_}[1]) for sort keys %$files;
+   $self->set_path($root, $dist->files);
    $self->set_path($meta_path, \$json);
    $self->index_distribution($author_path, $versions);
    return $author_path;
 }
 
-=method inspect_distfile
-
-  my ($name, $files, $meta)= $tree->inspect_distfile($filename, \$bytes);
-
-Read a tar or zip distribution and return its directory name, a hash of relative
-paths to C<[\$bytes, $git_mode]> entries, and a CPAN Meta v2 hash. When metadata
-omits C<provides>, infer packages and literal versions from Perl source.
-
-=cut
-
-sub inspect_distfile($self, $filename, $bytes) {
-   my ($name)= $filename =~ m{(?:^|[/\\])([A-Za-z0-9_][A-Za-z0-9_.+-]*)\.$dist_ext\z}
-      or croak "Unsupported distribution filename '$filename'";
-   my $files= $filename =~ /\.zip\z/? _read_zip($filename, $bytes) : _read_tar($filename, $bytes);
-   croak "No files in $filename" unless keys %$files;
-
-   # CPAN releases usually wrap the distribution in a single top-level directory.
-   my ($prefix)= (sort keys %$files)[0] =~ m{^([^/]+)/};
-   if (defined $prefix && $prefix !~ /\A(?:lib|t|xt|inc|script|bin|share)\z/
-         && !grep { index($_, "$prefix/") != 0 } keys %$files) {
-      $files= { map { substr($_, 1 + length($prefix)) => $files->{$_} } keys %$files };
-   }
-
-   for my $path (keys %$files) {
-      my $parent= $path;
-      while ($parent =~ s{/[^/]+\z}{}) {
-         croak "Conflicting archive paths '$parent' and '$path' in $filename" if exists $files->{$parent};
-      }
-      _check_symlink($files, $path, $files->{$path}[0]->$*, $filename) if $files->{$path}[1] == 0120000;
-   }
-
-   my $meta;
-   for my $file (qw( META.json META.yml META.yaml )) {
-      next unless $files->{$file} && $files->{$file}[1] != 0120000;
-      my $data= $files->{$file}[0]->$*;
-      $meta= eval { $file eq 'META.json'? CPAN::Meta->load_json_string($data)
-                                       : CPAN::Meta->load_yaml_string($data) };
-      last if $meta;
-      $log->warn("Failed to load $file from $filename: $@");
-   }
-   unless ($meta) {
-      my ($dist, $ver)= $name =~ /\A(.+)-([v0-9][0-9._]*)\z/;
-      $meta= CPAN::Meta->new({
-         'meta-spec' => { version => 2 },
-         name => $dist // $name,
-         version => defined $ver && version::is_lax($ver)? $ver : '0',
-         abstract => $dist // $name,
-         author => ['unknown'],
-         dynamic_config => 1,
-         generated_by => 'CPAN::InGit',
-         license => ['unknown'],
-         release_status => 'stable',
-      });
-   }
-   my $metadata= $meta->as_struct({ version => 2 });
-   $metadata->{provides} //= _scan_provides($files, $meta);
-   return ($name, $files, $metadata);
-}
-
-sub _check_archive_path($path, $filename) {
-   croak "Unsafe archive path '$path' in $filename"
-      if $path =~ m{[\\:\x00-\x1f\x7f]}
-      || grep { $_ eq '' || /\A(?:\.|\.\.|\.git[ .]*|git~1[ .]*)\z/i } split m{/}, $path, -1;
-}
-
-sub _check_symlink($files, $path, $target, $filename) {
-   my @parent= split '/', $path;
-   pop @parent;
-   croak "Unsafe symlink '$path' in $filename" if $target =~ m{^(?:/|\z)|[\\:\x00]};
-   for (split '/', $target) {
-      next if $_ eq '.' || $_ eq '';
-      my $parent= $files->{join '/', @parent};
-      croak "Unsafe symlink '$path' in $filename" if $parent && $parent->[1] == 0120000;
-      if ($_ eq '..') {
-         croak "Unsafe symlink '$path' in $filename" unless @parent;
-         pop @parent;
-      } else {
-         _check_archive_path($_, $filename);
-         push @parent, $_;
-      }
-   }
-}
-
-sub _add_archive_entry($files, $path, $content, $mode, $filename) {
-   $path =~ s{\A(?:\./)+}{};
-   _check_archive_path($path, $filename);
-   croak "Duplicate archive path '$path' in $filename" if exists $files->{$path};
-   $files->{$path}= [ $content, $mode ];
-}
-
-sub _read_tar($filename, $bytes) {
-   my $tmp= File::Temp->new;
-   binmode $tmp, ':raw' or croak "binmode($tmp): $!";
-   $tmp->print($$bytes) && $tmp->flush or croak "write($tmp): $!";
-   my $tar= Archive::Tar->new;
-   $tar->read("$tmp") && !$tar->error or croak "Cannot read $filename: ".$tar->error;
-   my %files;
-   for my $entry ($tar->get_files) {
-      next if $entry->is_dir;
-      my $name= $entry->full_path;
-      if ($entry->is_file) {
-         _add_archive_entry(\%files, $name, $entry->get_content_by_ref,
-            $entry->mode & 0111? 0100755 : 0100644, $filename);
-      } elsif ($entry->is_symlink) {
-         my $target= $entry->linkname;
-         _add_archive_entry(\%files, $name, \$target, 0120000, $filename);
-      } else {
-         croak "Unsupported TAR entry '$name' in $filename";
-      }
-   }
-   return \%files;
-}
-
-sub _read_zip($filename, $bytes) {
-   my $zip= IO::Uncompress::Unzip->new($bytes, Transparent => 0, Strict => 1)
-      or croak "Cannot read $filename: $UnzipError";
-   my %files;
-   my $stream;
-   for ($stream= 1; $stream > 0; $stream= $zip->nextStream) {
-      my $name= $zip->getHeaderInfo->{Name};
-      my ($chunk, $content, $read)= ('', '');
-      $content .= $chunk while ($read= $zip->read($chunk)) > 0;
-      croak "Cannot read $filename: $UnzipError" if $read < 0;
-      next if $name =~ m{/\z};
-      _add_archive_entry(\%files, $name, \$content, 0100644, $filename);
-   }
-   croak "Cannot read $filename: $UnzipError" if $stream < 0;
-   return \%files;
-}
-
-sub _scan_provides($files, $meta) {
-   my %provides;
-   my $package_name= qr/[A-Za-z_]\w*(?:(?:::|')[A-Za-z_]\w*)*/;
-   my $literal_version= qr/v?[0-9][0-9._]*/;
-   for my $path (sort keys %$files) {
-      next unless $path =~ /\.pm\z/ && $path !~ m{^(?:t|xt|inc|script|bin|blib|fatlib|local)/}
-         && $files->{$path}[1] != 0120000 && $meta->should_index_file($path);
-      my $source= $files->{$path}[0]->$*;
-      $source =~ s/^=(?!cut\b)\w.*?^=cut[^\n]*//msg;
-      $source =~ s/^__(?:END|DATA)__\b.*//ms;
-      my $pkg;
-      # Inspect declarations and literal VERSION values without loading the module.
-      while ($source =~ /
-         (?: ^ | (?<=[;{]) ) \h*
-         (?:
-            package\s+($package_name)(?:\s+($literal_version))?\s*(?=[;{])
-            |
-            (?:(?:our|local)\s+)?\$(?:($package_name)(?:::|'))?VERSION\s*=\s*
-            (?:(version->(?:new|parse|declare))\s*\(\s*)?
-            (['"]?)($literal_version)\5\s*(?(4)\)\s*) (?=;)
-         )
-      /xmg) {
-         my ($declared, $pkg_version, $qualified, $literal)= ($1, $2, $3, $6);
-         $pkg= $declared if defined $declared;
-         my $name= $qualified // $pkg // next;
-         $name =~ s/'/::/g;
-         next if $name eq 'main' || !$meta->should_index_package($name);
-         my $info= ($provides{$name} //= { file => $path });
-         my $ver= $pkg_version // $literal;
-         $info->{version} //= $ver if defined $ver && version::is_lax($ver);
-      }
-   }
-   return \%provides;
-}
-
 =method get_dist_meta
 
-  $prereqs= $archive_tree->get_dist_meta($author_path);
+  $meta= $archive_tree->get_dist_meta($author_path);
 
-Return the CPAN::Meta for the distribution, or C<undef> if unknown.
+Return the L<CPAN::Meta> for the distribution, or C<undef> if unknown.  This comes from
+the C<.meta> file stored next to the distribution, and otherwise from inspecting the
+contents of the distribution (see L<CPAN::InGit::DistTree/meta>).
 
 =cut
 
@@ -678,7 +577,11 @@ sub get_dist_meta($self, $author_path, %options) {
    my $meta_ent= $self->get_path($meta_path);
    return CPAN::Meta->load_string($meta_ent->[0]->content)
       if $meta_ent;
-   # TODO: process the tar file to generate the meta
+   my $dist= eval {
+      local $Archive::Tar::WARN= 0;
+      $self->get_dist($author_path);
+   };
+   return $dist? $dist->meta : undef;
 }
 
 =method import_modules
@@ -903,7 +806,7 @@ sub import_cpanfile_snapshot($self, $snapshot_spec, %options) {
       for my $source (@$sources) {
          $log->debugf("check %s for %s", $source->name, $author_path);
          next unless $source->get_path("authors/id/$author_path")
-            || $source->get_unpacked_dist_tree($author_path);
+            || $source->dist_storage($author_path);
          $self->import_dist($source, $author_path);
          $imported_dists{$author_path}= $source;
          # Update index with the modules provided by this distribution if it wasn't imported

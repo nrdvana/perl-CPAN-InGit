@@ -17,6 +17,8 @@ use IO::Uncompress::Gunzip qw( gunzip $GunzipError );
 use JSON::PP;
 use Time::Piece;
 use Log::Any '$log';
+use Digest::SHA 'sha1_hex';
+use CPAN::InGit::DistTree;
 use Moo;
 use v5.36;
 
@@ -110,7 +112,7 @@ sub get_path($self, $path) {
       elsif ($path =~ m{^authors/id/(.*)} and !$ent) {
          my $author_path= $1;
          # The server can generate the archive for a locally unpacked distribution.
-         return undef if $self->get_unpacked_dist_tree($author_path);
+         return undef if $self->_unpacked_dist_dir($author_path);
          $log->debug(" mirror autofetch $path");
          my $blob= $self->add_upstream_author_file($author_path, undef_if_404 => 1);
          $ent= [ $blob, 0100644 ] if $blob;
@@ -123,6 +125,32 @@ sub get_distfile($self, $author_path) {
    my $bytes= $self->SUPER::get_distfile($author_path);
    return $bytes if $bytes;
    return $self->autofetch? $self->fetch_upstream_file("authors/id/$author_path", undef_if_404 => 1) : undef;
+}
+
+sub get_dist($self, $author_path, %options) {
+   my $dist= $self->next::method($author_path, %options);
+   return $dist if $dist || !$options{fetch} || !defined $self->upstream_url;
+   my ($name)= CPAN::InGit::DistTree->parse_filename($author_path)
+      or return undef;
+   # Files on CPAN never change, so this can be cached by name
+   my $repo= $self->parent;
+   my $key= 'path/'.sha1_hex($self->upstream_url."\0".$author_path);
+   my $tree= $repo->cached_dist_tree($key);
+   unless ($tree) {
+      # download before taking the cache lock
+      $log->debug(" mirror fetch authors/id/$author_path for dist cache");
+      my $bytes= $self->fetch_upstream_file("authors/id/$author_path", undef_if_404 => 1)
+         or return undef;
+      $tree= $repo->cached_dist_tree($key, sub {
+         CPAN::InGit::DistTree->new_from_archive(
+            parent => $repo, filename => $author_path, data => $bytes
+         )->tree;
+      });
+   }
+   return CPAN::InGit::DistTree->new(
+      parent => $repo, tree => $tree, name => $name,
+      author_path => $author_path, storage => 'upstream',
+   );
 }
 
 =method fetch_upstream_file

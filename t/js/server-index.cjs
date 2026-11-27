@@ -28,7 +28,7 @@ const row = (name, version = '1.00', path = 'A/AU/AUTHOR/Example-1.00.tar.gz') =
   ({name, version, path, text: `${name}  ${version}  ${path}`});
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-function setup({modules, complete = false, filter = '', next_after = null, tree = 'tree1'}) {
+function setup({modules, complete = false, filter = '', next_after = null, tree = 'tree1', sourceVersions = false}) {
   const elements = Object.fromEntries(['cpan-index', 'module-filter', 'module-rows',
     'module-status', 'load-more', 'load-all', 'module-filter-form', 'check-cves', 'only-cves',
     'only-cves-label', 'cve-state', 'cve-spinner', 'cve-message', 'cve-column'].map(id => [id, new Element()]));
@@ -36,7 +36,7 @@ function setup({modules, complete = false, filter = '', next_after = null, tree 
   elements['only-cves'].checked = true;
   const root = elements['cpan-index'];
   root.dataset = {filter, tree, complete: String(complete), nextAfter: next_after || '', previousBefore: '',
-    jsonUrl: '/pan/test/modules/', authorsUrl: '/pan/test/authors/id/'};
+    jsonUrl: '/pan/test/modules/', authorsUrl: '/pan/test/authors/id/', sourceVersions: String(sourceVersions)};
   elements['module-filter'].value = filter;
   elements['module-rows'].children = modules.map(data => {
     const tr = new Element();
@@ -113,6 +113,25 @@ async function run() {
   partial.type('AUTHOR');
   await partial.flush();
   assert.equal(partial.requests.length, 3, 'an unrelated filter needs fresh results');
+
+  const sourced = setup({modules: [row('Alpha')], next_after: 'Alpha', sourceVersions: true});
+  const changelogUrl = '/pan/test/authors/id/A/AU/AUTHOR/Beta-2.00.tar.gz/Changes?source=upstream';
+  sourced.more();
+  sourced.requests[0].respond({modules: [
+    {...row('Beta'), source_version: '2.00', review_url: changelogUrl},
+    {...row('Gamma'), source_version: '1.00'}
+  ], filter: '', tree: 'tree1', complete: false, next_after: null, previous_before: 'Beta'});
+  await tick();
+  const sourceCells = sourced.elements['module-rows'].children.map(tr => tr.children[2]);
+  assert.equal(sourceCells[0].textContent, '', 'an unindexed module has an empty source cell');
+  assert.equal(sourceCells[2].textContent, '1.00', 'a matching version is plain text');
+  assert.equal(sourceCells[2].children.length, 0);
+  sourced.type('Beta');
+  await sourced.flush();
+  assert.equal(sourced.requests.length, 1, 'source versions survive local filtering');
+  const changelog = sourced.elements['module-rows'].children[0].children[2].children[0];
+  assert.deepEqual([changelog.textContent, changelog.href, changelog.target, changelog.rel],
+    ['2.00', changelogUrl, '_blank', 'noopener']);
 
   const races = setup({modules: [], complete: false});
   races.type('old');
