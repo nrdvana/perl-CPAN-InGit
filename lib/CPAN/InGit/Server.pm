@@ -361,8 +361,10 @@ sub serve_repo_index($c) {
 
 Serve an HTML index for a CPAN tree, including its commit date, package index date,
 and the first 5000 matching modules.  When import sources are configured, show
-the newest version of each module in their committed package indexes and link
-differing versions to a L<comparison|/serve_dist_diff> of the two distributions.
+the newest version of each module in their committed package indexes, and where a
+source has a newer distribution for the module (as decided by
+L<CPAN::InGit::ArchiveTree/find_upgrades>, the same rule C<cpangit-audit> uses) link
+the version to a L<comparison|/serve_dist_diff> of the two distributions.
 In single-tree mounts, source branches
 with a canonical web URL link to that URL.
 
@@ -411,7 +413,8 @@ sub _module_index($c, $atree, $as_source=0) {
       }
       $index= $atree->{$cache_key}= { blob_id => $blob->id, updated => $updated };
       if ($as_source) {
-         $index->{by_name}= { map { $_->{name} => $_ } @rows };
+         # in the format of ArchiveTree->package_details
+         $index->{by_module}= { map +( $_->{name} => [ $_->{name}, ($_->{version} eq 'undef'? undef : $_->{version}), $_->{path} ] ), @rows };
       } else {
          $index->{rows}= [ sort { $a->{name} cmp $b->{name} } @rows ];
       }
@@ -430,30 +433,31 @@ sub _import_sources($c) {
    return \@sources;
 }
 
-sub _source_version($row) {
-   return $row->{parsed_version} //= eval { version->parse($row->{version}) }
-      if $row->{version} ne 'undef';
-   return undef;
-}
-
-sub _with_source_version($c, $row, $sources, $authors_url) {
-   my ($best, $best_source, $best_version);
-   for my $source (@$sources) {
-      my $candidate= $source->{index} && $source->{index}{by_name}{$row->{name}} or next;
-      my $version= _source_version($candidate);
-      next if $best && (!defined($version) || (defined($best_version) && $version <= $best_version));
-      ($best, $best_source, $best_version)= ($candidate, $source, $version);
+# Add source_version to each row whose module is provided by an import source, and review_url
+# where ArchiveTree->find_upgrades says the source has a newer distribution for that module.
+# The sources are snapshots of the committed indexes, so nothing is fetched.
+sub _with_source_versions($c, $rows, $sources, $authors_url) {
+   my $atree= $c->archive_tree;
+   my @snapshots= map +{ name => $_->{name}, by_module => $_->{index}{by_module} }, grep $_->{index}, @$sources;
+   my %seen;
+   my $upgrades= $atree->find_upgrades(sources => \@snapshots, dists => [ grep !$seen{$_}++, map $_->{path}, @$rows ]);
+   my %review;  # { $author_path }{ $module } => upgrade
+   for my $dist (@$upgrades) {
+      for my $up (@{ $dist->{upgrades} }) {
+         $review{$dist->{author_path}}{$_}= $up for keys %{ $up->{modules} };
+      }
    }
-   return $row unless $best;
-
-   my %result= (%$row, source_version => $best->{version});
-   if ($row->{version} ne $best->{version}) {
-      my $current_version= _source_version({version => $row->{version}});
-      return \%result if defined $current_version && defined $best_version && $current_version == $best_version;
-      my $url= _author_url($authors_url, "$row->{path}/~diff");
-      $result{review_url}= $url->query(to => $best->{path}, to_source => $best_source->{name})->to_string;
-   }
-   return \%result;
+   return map {
+      my $row= $_;
+      if (my $found= $atree->find_module_source($row->{name}, sources => \@snapshots)) {
+         $row= { %$row, source_version => $found->{version} // 'undef' };
+         if (my $up= $review{$row->{path}}{$row->{name}}) {
+            my $url= _author_url($authors_url, "$row->{path}/~diff");
+            $row->{review_url}= $url->query(to => $up->{author_path}, to_source => $up->{source})->to_string;
+         }
+      }
+      $row;
+   } @$rows;
 }
 
 sub _module_page($c, $index, $sources) {
@@ -475,7 +479,7 @@ sub _module_page($c, $index, $sources) {
       $_->{index}= $c->_module_index($_->{tree}, 1) for @$sources;
       my $route_ns= $c->stash('cpan_ingit_route_ns');
       my $authors= $c->url_for("$route_ns.authors", author_path => '');
-      @rows= map $c->_with_source_version($_, $sources, $authors), @rows;
+      @rows= $c->_with_source_versions(\@rows, $sources, $authors);
    }
    return {
       modules => \@rows,

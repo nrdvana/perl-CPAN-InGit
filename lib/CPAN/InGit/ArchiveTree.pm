@@ -357,31 +357,63 @@ The other distribution has a different name, and a higher version of at least on
 
 =back
 
+Each element of C<sources> is an ArchiveTree, or a hashref of
+C<< { name => $name, by_module => \%by_module } >> in the format of L</package_details>, for
+a caller that has its own snapshot of an index.  The option C<dists> (an arrayref of author
+paths) limits the comparison to those distributions of this tree.
+
 C<modules> has the version of each module here and there.  C<left_behind> lists the modules
 which the sources still attribute to the distribution of this tree; typically, modules that
 were removed from the newer release.  C<not_in_source> lists the modules that no source
 provides.  Both are omitted when empty.
 
+=method find_module_source
+
+  my $found= $archive_tree->find_module_source($module_name, sources => \@sources);
+  # { module => 'Example', version => '1.02', author_path => 'A/AU/AUTHOR/Example-1.02.tar.gz',
+  #   source => 'www_cpan_org' }
+
+Look up one module in the sources (as described for L</find_upgrades>, which uses this same
+selection) and return the one with the highest version of it, or C<undef> if no source
+provides it.  The first source wins a tie.
+
 =cut
 
+sub _parse_version($v) { defined $v? eval { version->parse($v) } : undef }
+
+# Normalize a list of trees or { name, by_module } into [ [ $name, \%by_module ], ... ]
+sub _source_indexes($self, $sources) {
+   $sources //= [ map { $self->parent->get_archive_tree($_) // () } @{ $self->default_import_sources // [] } ];
+   return [ map { blessed($_)? [ $_->name, $_->package_details->{by_module} ] : [ $_->{name}, $_->{by_module} ] } @$sources ];
+}
+
+# Returns ($index_row, $parsed_version, $source_name) of the best provider of a module
+sub _best_source_row($mod, $source_idx) {
+   my ($best, $best_ver, $best_source);
+   for (@$source_idx) {
+      my $candidate= $_->[1]{$mod} or next;
+      my $ver= _parse_version($candidate->[1]);
+      next if $best && (!defined $ver || (defined $best_ver && $ver <= $best_ver));
+      ($best, $best_ver, $best_source)= ($candidate, $ver, $_->[0]);
+   }
+   return ($best, $best_ver, $best_source);
+}
+
+sub find_module_source($self, $mod, %options) {
+   my ($row, undef, $source)= _best_source_row($mod, $self->_source_indexes($options{sources}));
+   return $row && { module => $mod, version => $row->[1], author_path => $row->[2], source => $source };
+}
+
 sub find_upgrades($self, %options) {
-   my @sources= $options{sources}? @{ $options{sources} }
-      : map { $self->parent->get_archive_tree($_) // () } @{ $self->default_import_sources // [] };
-   my @source_idx= map [ $_->name, $_->package_details->{by_module} ], @sources;
-   my $parse= sub ($v) { defined $v? eval { version->parse($v) } : undef };
+   my $source_idx= $self->_source_indexes($options{sources});
+   my $parse= \&_parse_version;
    my $by_dist= $self->package_details->{by_dist};
    my @result;
-   for my $author_path (sort keys %$by_dist) {
+   for my $author_path ($options{dists}? (sort grep $by_dist->{$_}, @{ $options{dists} }) : sort keys %$by_dist) {
       my (%pairs, @same, @missing);
       for my $row (@{ $by_dist->{$author_path} }) {
          my ($mod, $mod_ver)= @$row;
-         my ($best, $best_ver, $best_source);
-         for (@source_idx) {
-            my $candidate= $_->[1]{$mod} or next;
-            my $ver= $parse->($candidate->[1]);
-            next if $best && (!defined $ver || (defined $best_ver && $ver <= $best_ver));
-            ($best, $best_ver, $best_source)= ($candidate, $ver, $_->[0]);
-         }
+         my ($best, $best_ver, $best_source)= _best_source_row($mod, $source_idx);
          if (!$best) { push @missing, $mod }
          elsif ($best->[2] eq $author_path) { push @same, $mod }
          else {

@@ -345,7 +345,10 @@ END
    $t->get_ok('/pan/pinned/modules/?after=Same')->status_is(200)
       ->json_is('/modules/0/source_version', '3.10')->json_is('/modules/1/source_version', '2.00');
    my ($uncached, $unpacked)= $t->tx->res->json->{modules}->@*;
-   $t->get_ok($uncached->{review_url})->status_is(302)
+   # The branch is ahead of its sources, which is not an upgrade (same rule as cpangit-audit)
+   is($uncached->{review_url}, undef, 'no review link when the source is older');
+   $t->get_ok('/pan/pinned/authors/id/A/AU/AUTHOR/Uncached-4.00.tar.gz/~diff?to=A/AU/AUTHOR/Uncached-3.10.tar.gz&to_source=source/older')
+      ->status_is(302)
       ->header_is(Location => 'https://metacpan.org/release/AUTHOR/Uncached-3.10/changes');
    $t->get_ok('/pan/pinned/authors/id/A/AU/AUTHOR/Uncached-3.10.tar.gz/~changes?source=source/older')
       ->status_is(302)->header_is(Location => 'https://metacpan.org/release/AUTHOR/Uncached-3.10/changes');
