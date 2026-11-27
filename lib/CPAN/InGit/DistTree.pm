@@ -96,6 +96,21 @@ sub parse_filename($class, $path) {
    return $path =~ m{(?:^|[/\\])([A-Za-z0-9_][A-Za-z0-9_.+-]*)\.($dist_ext)\z}? ($1, $2) : ();
 }
 
+=method parse_release
+
+  my ($dist_name, $version)= CPAN::InGit::DistTree->parse_release($path);
+  # 'A/AU/AUTHOR/Example-Dist-1.02.tar.gz' => ('Example-Dist', '1.02')
+
+Split the file name of a distribution archive into the name of the distribution and the
+version of the release.  Returns an empty list if the name doesn't have that form.
+
+=cut
+
+sub parse_release($class, $path) {
+   my ($name)= $class->parse_filename($path) or return;
+   return $name =~ /\A(.+)-(v?\d[\d._]*)(?:-TRIAL)?\z/? ($1, $2) : ();
+}
+
 =method new_from_archive
 
   my $dist= CPAN::InGit::DistTree->new_from_archive(

@@ -314,6 +314,111 @@ sub get_module_dist($self, $mod_name) {
    return $by_name? $by_name->[2] : undef;
 }
 
+=method find_upgrades
+
+  my $list= $archive_tree->find_upgrades(sources => \@other_archive_trees);
+  # [
+  #   {
+  #     author_path => 'A/AU/AUTHOR/Example-1.00.tar.gz',
+  #     dist        => 'Example',
+  #     version     => '1.00',
+  #     upgrades    => [
+  #       { author_path => 'A/AU/AUTHOR/Example-1.02.tar.gz', dist => 'Example', version => '1.02',
+  #         source => 'www_cpan_org', kind => 'upgrade',
+  #         modules => { 'Example' => [ '1.00', '1.02' ] } },
+  #       { author_path => 'A/AU/AUTHOR/Example-Util-0.01.tar.gz', dist => 'Example-Util', version => '0.01',
+  #         source => 'www_cpan_org', kind => 'moved',
+  #         modules => { 'Example::Util' => [ '1.00', '1.01' ] } },
+  #     ],
+  #     left_behind   => [ 'Example::Old' ],
+  #     not_in_source => [ 'Example::Private' ],
+  #   },
+  #   ...
+  # ]
+
+Compare the index of this tree with the index of other trees (by default, the trees named in
+L</default_import_sources>) and return every distribution of this tree for which a newer
+distribution is available, sorted by author path.
+
+The comparison starts from the modules, because a module can move from one distribution to
+another.  Each module of this tree is looked up in the sources, taking the source with the
+highest version of it.  The modules are then grouped by the pair of (distribution here,
+distribution there), and each pair becomes an element of C<upgrades> if it is newer:
+
+=over
+
+=item C<< kind => 'upgrade' >>
+
+The other distribution has the same name and a higher release version.
+
+=item C<< kind => 'moved' >>
+
+The other distribution has a different name, and a higher version of at least one module.
+
+=back
+
+C<modules> has the version of each module here and there.  C<left_behind> lists the modules
+which the sources still attribute to the distribution of this tree; typically, modules that
+were removed from the newer release.  C<not_in_source> lists the modules that no source
+provides.  Both are omitted when empty.
+
+=cut
+
+sub find_upgrades($self, %options) {
+   my @sources= $options{sources}? @{ $options{sources} }
+      : map { $self->parent->get_archive_tree($_) // () } @{ $self->default_import_sources // [] };
+   my @source_idx= map [ $_->name, $_->package_details->{by_module} ], @sources;
+   my $parse= sub ($v) { defined $v? eval { version->parse($v) } : undef };
+   my $by_dist= $self->package_details->{by_dist};
+   my @result;
+   for my $author_path (sort keys %$by_dist) {
+      my (%pairs, @same, @missing);
+      for my $row (@{ $by_dist->{$author_path} }) {
+         my ($mod, $mod_ver)= @$row;
+         my ($best, $best_ver, $best_source);
+         for (@source_idx) {
+            my $candidate= $_->[1]{$mod} or next;
+            my $ver= $parse->($candidate->[1]);
+            next if $best && (!defined $ver || (defined $best_ver && $ver <= $best_ver));
+            ($best, $best_ver, $best_source)= ($candidate, $ver, $_->[0]);
+         }
+         if (!$best) { push @missing, $mod }
+         elsif ($best->[2] eq $author_path) { push @same, $mod }
+         else {
+            my $pair= $pairs{$best->[2]} //= { source => $best_source, modules => {}, newer_module => 0 };
+            $pair->{modules}{$mod}= [ $mod_ver, $best->[1] ];
+            my $cur_ver= $parse->($mod_ver);
+            $pair->{newer_module}= 1 if defined $best_ver && (!defined $cur_ver || $best_ver > $cur_ver);
+         }
+      }
+      my ($dist, $version)= CPAN::InGit::DistTree->parse_release($author_path);
+      my $dist_ver= $parse->($version);
+      my @upgrades;
+      for my $to_path (sort keys %pairs) {
+         my $pair= $pairs{$to_path};
+         my ($to_dist, $to_version)= CPAN::InGit::DistTree->parse_release($to_path);
+         my $to_ver= $parse->($to_version);
+         my $same_name= defined $dist && defined $to_dist && $dist eq $to_dist;
+         my $newer= $same_name && defined $dist_ver && defined $to_ver? $to_ver > $dist_ver
+                  : $pair->{newer_module};
+         next unless $newer;
+         push @upgrades, {
+            author_path => $to_path, dist => $to_dist, version => $to_version,
+            source => $pair->{source}, kind => ($same_name? 'upgrade' : 'moved'),
+            modules => $pair->{modules},
+         };
+      }
+      next unless @upgrades;
+      push @result, {
+         author_path => $author_path, dist => $dist, version => $version,
+         upgrades => \@upgrades,
+         (@same?    ( left_behind   => [ sort @same ] ) : ()),
+         (@missing? ( not_in_source => [ sort @missing ] ) : ()),
+      };
+   }
+   return \@result;
+}
+
 =method meta_path_for_dist
 
   $author_path= $archive_tree->meta_path_for_dist($author_path);

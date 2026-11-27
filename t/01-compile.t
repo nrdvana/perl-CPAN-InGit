@@ -7,6 +7,7 @@ my @pkgs= qw(
    CPAN::InGit::MirrorTree
    CPAN::InGit::ArchiveTree
    CPAN::InGit::DistTree
+   CPAN::InGit::Advisories
    CPAN::InGit::Server
 );
 

@@ -1,16 +1,25 @@
   - cpangit-add
      - New feature `--local` imports a dist to L/LO/LOCAL for customization
        and sets this local version as the provider for the contained modules.
+  - cpangit-audit: New tool listing every dist of a branch for which a newer
+    dist is available in its import sources, and which versions are affected
+    by CVEs.
   - cpangit-diff: New tool for comprehensively diffing two versions of the
     same dist, primarily for showing what would change if it were upgraded.
   - When importing a dist into a branch, warn if it provides modules which
     were not indexed at the source.  This could be a sign that it is
     violating namespace permissions.
+  - New module CPAN::InGit::Advisories looks up CVEs in the CPANSA feed, with
+    the same semantics as the web interface.
+  - ArchiveTree: New method `find_upgrades` compares the index with other
+    trees, grouping modules by (dist here, dist there).
   - CPAN::InGit:
-     - New attribute dist_cache_repo provides a Git::Repo for cached unpacking
-       of dists without polluting the main repo.
-     - Removed method `process_distfile` which has been superceeded by DistTree
-       and its methods.
+     - New method `load_advisories` and attributes `cve_feed_url`,
+       `cve_feed_path`, `cve_feed_max_age`.
+     - New attribute `dist_cache_repo` provides a Git::Repo for cached
+       unpacking of dists without polluting the main repo.
+     - Removed method `process_distfile` which has been superceeded by
+       DistTree and its methods.
   - MutableTree:
      - New methods list_dir and diff
      - set_path accepts a hashref or Git tree to replace a whole directory

@@ -22,6 +22,7 @@ my %WriteMakefileArgs = (
   "DISTNAME" => "CPAN-InGit",
   "EXE_FILES" => [
     "bin/cpangit-add",
+    "bin/cpangit-audit",
     "bin/cpangit-create",
     "bin/cpangit-diff",
     "bin/cpangit-server"
@@ -54,6 +55,7 @@ my %WriteMakefileArgs = (
     "Module::CPANfile" => 0,
     "Module::CoreList" => 0,
     "Mojo::Base" => 0,
+    "Mojo::Date" => 0,
     "Mojo::File" => 0,
     "Mojo::UserAgent" => 0,
     "Mojolicious::Lite" => 0,

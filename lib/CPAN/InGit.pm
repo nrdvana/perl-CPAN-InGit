@@ -10,6 +10,8 @@ use Scalar::Util 'blessed';
 use CPAN::InGit::MirrorTree;
 use Fcntl 'LOCK_EX';
 use File::Temp;
+use POSIX ();
+use Log::Any '$log';
 use CPAN::Meta 2.150010;
 use Carp;
 use Moo;
@@ -154,6 +156,21 @@ main repository.  It only holds data that can be re-created, and can be deleted 
 If L</dist_cache_path> can't be created or written, a temporary directory is used instead
 and removed when this object is destroyed.
 
+=attribute cve_feed_url
+
+URL of the CPAN Security Advisory feed.  This is the same file the web interface uses.
+
+=attribute cve_feed_path
+
+Path of the file holding the latest downloaded copy of the feed.  The default is a file named
+C<cpan-ingit-cpansa.json> inside of the Git directory of L</git_repo>.  There is only ever
+one copy; it is replaced when a newer one is downloaded, and can be deleted at any time.
+
+=attribute cve_feed_max_age
+
+Number of seconds for which the downloaded feed is used without asking the server whether
+there is a newer one.  Defaults to 12 hours.
+
 =cut
 
 sub BUILDARGS($class, @list) {
@@ -177,6 +194,95 @@ has useragent                 => ( is => 'lazy' );
 sub _build_useragent($self) {
    require Mojo::UserAgent;
    return Mojo::UserAgent->new;
+}
+
+has cve_feed_url              => ( is => 'rw', default => 'https://cpan-security.github.io/cpansa-feed/cpansa.json' );
+has cve_feed_path             => ( is => 'rw', lazy => 1, builder => 1 );
+has cve_feed_max_age          => ( is => 'rw', default => 12*60*60 );
+sub _build_cve_feed_path($self) {
+   return $self->git_repo->path . 'cpan-ingit-cpansa.json';
+}
+
+=method load_advisories
+
+  my $advisories= $cpan_repo->load_advisories(%options);
+
+Return a L<CPAN::InGit::Advisories> object for the CPAN Security Advisory feed, downloading
+it to L</cve_feed_path> when there is no copy or the copy is older than
+L</cve_feed_max_age>.  The download is conditional, so an unchanged feed is not transferred
+again.  If the download fails and there is an older copy, a warning is logged and the older
+copy is used.  If there is no copy at all, this dies.
+
+Options:
+
+=over
+
+=item path
+
+Use this file instead of L</cve_feed_path>
+
+=item refresh
+
+True to ask the server for a newer feed regardless of the age of the copy.  False (but
+defined) to never use the network, and die if there is no copy.
+
+=back
+
+=cut
+
+sub load_advisories($self, %options) {
+   require CPAN::InGit::Advisories;
+   my $path= $options{path} // $self->cve_feed_path;
+   my $refresh= $options{refresh};
+   my $mtime= (stat $path)[9];
+   my $bytes;
+   my $want_fetch= defined $refresh? $refresh : !defined $mtime || $mtime < time - $self->cve_feed_max_age;
+   if (!$want_fetch) {
+      defined $mtime or croak "No copy of the CVE list at '$path', and not allowed to download it";
+   }
+   else {
+      my $error;
+      eval {
+         require Mojo::Date;
+         my $url= $self->cve_feed_url;
+         my $tx= $self->useragent->get($url,
+            defined $mtime? { 'If-Modified-Since' => Mojo::Date->new($mtime)->to_string } : ());
+         my $res= $tx->result;
+         $log->debugf(" GET %s -> %s %s", $url, $res->code, $res->message);
+         if (defined $mtime && $res->code == 304) {
+            utime undef, undef, $path;
+         }
+         elsif ($res->is_success) {
+            $bytes= $res->body;
+            # Refuse to replace a good copy with something which isn't a feed
+            CPAN::InGit::Advisories->new_from_json($bytes);
+            my $tmp= File::Temp->new(TEMPLATE => "$path.XXXXXX");
+            binmode $tmp;
+            $tmp->print($bytes) && $tmp->close or die "write($tmp): $!\n";
+            chmod 0666 & ~umask, "$tmp";
+            rename "$tmp", $path or die "rename($tmp, $path): $!\n";
+            $tmp->unlink_on_destroy(0);
+         }
+         else {
+            die $res->code.' '.$res->message."\n";
+         }
+         $mtime= (stat $path)[9];
+         1;
+      } or do {
+         chomp($error= $@);
+         $error =~ s{ at \S+ line \d+\.\z}{};
+         undef $bytes;
+         defined $mtime or croak "Can't download the CVE list: $error";
+         $log->warnf("Can't refresh the CVE list (%s); using the copy from %s",
+            $error, POSIX::strftime('%Y-%m-%d %H:%M:%S UTC', gmtime $mtime));
+      };
+   }
+   unless (defined $bytes) {
+      open my $fh, '<:raw', $path or croak "open($path): $!";
+      local $/;
+      $bytes= <$fh>;
+   }
+   return CPAN::InGit::Advisories->new_from_json($bytes, source_path => $path, fetched => $mtime);
 }
 
 has dist_cache_path           => ( is => 'lazy' );

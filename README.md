@@ -45,6 +45,11 @@ cpangit-diff --branch=my_app DBIx::Class
 # Or compare any two distributions
 cpangit-diff A/AU/AUTHOR/Example-1.00.tar.gz ./Example-1.02.tar.gz
 
+# List every distribution of a branch that is outdated or affected by a CVE
+cpangit-audit --branch=my_app
+# Just fail if anything in the branch has a known CVE (add --json for the report too)
+cpangit-audit --branch=my_app --assert-no-cve
+
 # Serve your own CPAN
 cpangit-server -l http://localhost:3000 &
 

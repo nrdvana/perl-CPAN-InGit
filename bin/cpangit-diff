@@ -56,7 +56,9 @@ import source that provides the module from a different distribution than C<--br
 
 =item --format=text|json
 
-The default is C<text>.  C<json> writes the complete structure described in
+=item --json
+
+C<--json> is the same as C<--format=json>.  The default is C<text>.  C<json> writes the complete structure described in
 L<CPAN::InGit::DistTree/compare>.
 
 =item --stat
@@ -116,12 +118,14 @@ distribution could not be found or read.
 
 =cut
 
+my $format= 'text';
 my $log_level= Log::Any::Adapter::Util::numeric_level('warning');
 GetOptions(
    'git-dir=s'         => \(my $git_dir= $ENV{GIT_DIR} // '.'),
    'branch=s'          => \my $branch_name,
    'to-branch=s'       => \my $to_branch_name,
-   'format=s'          => \(my $format= 'text'),
+   'format=s'          => \$format,
+   'json'              => sub { $format= 'json' },
    'stat'              => \my $stat,
    'path=s'            => \my @paths,
    'include-generated!'=> \my $include_generated,
