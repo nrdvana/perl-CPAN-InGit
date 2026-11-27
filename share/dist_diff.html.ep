@@ -78,7 +78,7 @@
         <tr><td><%= $file->{status} %></td>
           <td><%= defined $file->{old_path}? "$file->{old_path} → " : '' %><%= $file->{path} %></td>
           <td class="num add"><%= $file->{additions} %></td><td class="num del"><%= $file->{deletions} %></td>
-          <td><%= !$file->{skipped}? '' : $file->{skipped} eq 'changes'? 'shown above' : "patch omitted: $file->{skipped}" %></td></tr>
+          <td><%= !$file->{skipped}? '' : $file->{skipped} eq 'changes'? 'shown above' : "patch omitted: $file->{skipped}" %><%= $file->{hidden_version_hunks}? "version-only hunks hidden: $file->{hidden_version_hunks}" : '' %></td></tr>
 %   }
       </tbody>
     </table>

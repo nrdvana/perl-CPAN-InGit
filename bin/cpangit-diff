@@ -63,6 +63,13 @@ L<CPAN::InGit::DistTree/compare>.
 
 Omit the diffs of the files, leaving the prereqs, change log, and summary of files.
 
+=item --full
+
+Show the diff of every file, complete.  This is the same as C<--include-generated>
+C<--no-hide-version-diff> C<--max-patch-size=0>.  Any of those given explicitly (such as
+C<--hide-version-diff> or C<--max-patch-size=50000>) takes precedence.  Binary files still
+have no diff.
+
 =item --path=PATH
 
 Only compare files matching this path (or git pathspec) within the distributions.  May be
@@ -72,6 +79,13 @@ given more than once.  This also enables the diffs of generated files.
 
 Include the diffs of generated files: C<META.json>, C<META.yml>, C<MANIFEST>, C<SIGNATURE>,
 C<ppport.h>, and everything under C<inc/>.
+
+=item --no-hide-version-diff
+
+Show every change.  By default, a change of a single line which mentions "version" and only
+replaces the version number of FROM_DIST with the version number of TO_DIST is left out of
+the diffs, because every module of a distribution usually has one or two of them.  The
+summary of files says where they were left out.
 
 =item --context=N
 
@@ -110,7 +124,9 @@ GetOptions(
    'format=s'          => \(my $format= 'text'),
    'stat'              => \my $stat,
    'path=s'            => \my @paths,
-   'include-generated' => \my $include_generated,
+   'include-generated!'=> \my $include_generated,
+   'hide-version-diff!'=> \my $hide_version_diff,
+   'full'              => \my $full,
    'context=i'         => \my $context,
    'max-patch-size=i'  => \my $max_patch_size,
    'fetch!'            => \(my $fetch= 1),
@@ -189,9 +205,10 @@ my $module_name= qr/\A\w+(?:::\w+)*\z/;
    my $report= $from->compare($to,
       paths => \@paths,
       patch => !$stat,
-      include_generated => $include_generated,
+      include_generated => $include_generated // $full,
+      hide_version_diff => $hide_version_diff // !$full,
       (defined $context? ( context_lines => $context ) : ()),
-      (defined $max_patch_size? ( max_patch_size => $max_patch_size ) : ()),
+      (defined $max_patch_size? ( max_patch_size => $max_patch_size ) : $full? ( max_patch_size => 0 ) : ()),
    );
    binmode STDOUT, ':raw';
    my $out= $format eq 'json'? JSON::PP->new->utf8->canonical->pretty->encode($report)

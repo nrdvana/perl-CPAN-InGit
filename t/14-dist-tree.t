@@ -235,6 +235,54 @@ subtest compare => sub {
    unlike( CPAN::InGit::DistTree->format_comparison($report, patch => 0), qr/== Patches ==/, 'format_comparison without patches' );
 };
 
+subtest hide_version_diff => sub {
+   my $filler= join '', map "# line $_\n", 1..12;
+   my $make= sub ($v, $prev_v, $greeting) {
+      CPAN::InGit::DistTree->new_from_archive(
+         parent => $cpan_repo, filename => "Bump-$v.tar.gz", storage => 'file',
+         data => \make_archive(
+            "Bump-$v/META.json"       => meta_json($v),
+            # nothing but the version
+            "Bump-$v/lib/Only.pm"     => "package Only;\nour \$VERSION = '$v';\n${filler}=head1 VERSION\n\nversion $v.\n",
+            # the version, and a real change far enough away to be a separate hunk
+            "Bump-$v/lib/Both.pm"     => "package Both;\nour \$VERSION = 'v$v'; # VERSION\n${filler}sub hi { '$greeting' }\n",
+            # the version changes right next to a real change
+            "Bump-$v/lib/Adjacent.pm" => "package Adjacent;\nour \$VERSION = '$v';\nsub hi { '$greeting' }\n",
+            # the right number, but not called a version
+            "Bump-$v/lib/Unnamed.pm"  => "package Unnamed;\nmy \$x= '$v';\n",
+            # called a version, but more than the number changes
+            "Bump-$v/lib/More.pm"     => "package More;\nmy \$version= '$v'; # $greeting\n",
+            # called a version, but not the versions of these dists
+            "Bump-$v/lib/Wrong.pm"    => "package Wrong;\nmy \$min_version= '$prev_v';\n",
+            # a longer number that contains the version
+            "Bump-$v/lib/Longer.pm"   => "package Longer;\nmy \$version= '$v.1';\n",
+         ),
+      );
+   };
+   my ($old, $new)= ($make->('1.2.3', '1.2.2', 'hello'), $make->('1.2.4', '1.2.3', 'world'));
+   my $report= $old->compare($new);
+   my %files= map +( $_->{path} => $_ ), @{ $report->{files} };
+   is( $files{'lib/Only.pm'}, hash { field skipped => 'version'; field patch => DNE;
+         field additions => 2; field deletions => 2; etc }, 'file with only version bumps has no patch' );
+   is( $files{'lib/Both.pm'}, hash { field hidden_version_hunks => 1; field skipped => DNE;
+         field patch => match qr/^\+sub hi \{ 'world' \}$/m; etc }, 'version hunk removed from a patch' );
+   unlike( $files{'lib/Both.pm'}{patch}, qr/^[-+].*VERSION/m, 'no version line in remaining patch' );
+   like( $files{'lib/Both.pm'}{patch}, qr/\Adiff --git .*\n(?:.*\n)*?\+\+\+ .*\n\@\@ [^\n]*\n(?:[ +\\-].*\n)+\z/, 'remaining patch is well-formed' );
+   for (qw( Adjacent Unnamed More Wrong Longer )) {
+      is( $files{"lib/$_.pm"}, hash { field patch => match qr/^\+.*1\.2\./m; field skipped => DNE;
+            field hidden_version_hunks => DNE; etc }, "$_ is not hidden" );
+   }
+   like( CPAN::InGit::DistTree->format_comparison($report),
+      qr/^M lib\/Both\.pm  \+2 -2  \[version-only hunks hidden: 1\]\n.*^M lib\/Only\.pm  \+2 -2  \[patch omitted: version\]$/ms,
+      'format_comparison' );
+
+   %files= map +( $_->{path} => $_ ), @{ $old->compare($new, hide_version_diff => 0)->{files} };
+   is( $files{'lib/Only.pm'}, hash { field patch => match qr/^\+version 1\.2\.4\.$/m; field skipped => DNE; etc },
+      'hide_version_diff => 0' );
+   is( $files{'lib/Both.pm'}, hash { field patch => match qr/VERSION/; field hidden_version_hunks => DNE; etc },
+      'hide_version_diff => 0, partial' );
+};
+
 subtest mirror_fetch => sub {
    my $now= strftime("%a, %d %b %Y %H:%M:%S GMT", gmtime);
    my $index_text= "Last-Updated: $now\n\nExample 1.02 $new_path\n";
@@ -282,6 +330,14 @@ subtest cpangit_diff => sub {
    ($out, $exit)= $run->('--branch=source', '--format=json', '--path=lib', $old_path, $new_path);
    my $json= JSON::PP->new->utf8->decode($out);
    is( [ map $_->{path}, @{ $json->{files} } ], [ 'lib/Example.pm', 'lib/Example/Util.pm' ], 'json, limited by --path' );
+
+   unlike( ($run->('--branch=source', $old_path, $new_path))[0], qr/^diff --git a\/META\.json/m, 'generated files omitted by default' );
+   ($out, $exit)= $run->('--branch=source', '--full', $old_path, $new_path);
+   like( $out, qr/^M META\.json  \+1 -1\n/m, '--full has no omitted note for generated files' );
+   like( $out, qr/^diff --git a\/META\.json/m, '--full shows generated files' );
+   ($out, $exit)= $run->('--branch=source', '--full', '--no-include-generated', '--max-patch-size=20', $old_path, $new_path);
+   like( $out, qr/^M META\.json  \+1 -1  \[patch omitted: generated\]\n/m, 'explicit option overrides --full' );
+   like( $out, qr/^M lib\/Example\.pm  \+2 -2  \[patch omitted: too large\]\n/m, 'explicit size overrides --full' );
 
    # module name, compared between a branch and its import source
    ($out, $exit)= $run->('--branch=app', 'Example');

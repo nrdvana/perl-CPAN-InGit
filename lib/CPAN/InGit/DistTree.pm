@@ -513,7 +513,10 @@ C<files> has one element per changed file, as described in L<CPAN::InGit::Mutabl
 A file without a C<patch> has a C<skipped> attribute giving the reason: C<'generated'> for
 files that are boilerplate or derived from other files (C<META.json>, C<META.yml>,
 C<MANIFEST>, C<SIGNATURE>, C<ppport.h> and everything under C<inc/>), C<'binary'>,
-C<'too large'>, or C<'changes'> for the change log which is reported separately.
+C<'too large'>, C<'version'> when the only change was the version number (see
+C<hide_version_diff>), or C<'changes'> for the change log which is reported separately.
+A file whose patch had some of its hunks removed by C<hide_version_diff> has the number of
+them in C<hidden_version_hunks>.  The C<additions> and C<deletions> always count every line.
 
 Options:
 
@@ -541,6 +544,16 @@ and 0 means unlimited)
 
 Boolean, whether to include patches for generated files
 
+=item hide_version_diff
+
+Boolean (default true), whether to remove from the patches every hunk that does nothing but
+change the version number.  Such a hunk removes one line and adds one line, the line
+mentions C<version> (in any case), and the two lines are identical aside from the version of
+this distribution having been replaced with the version of C<$other_dist>.  This hides the
+C<$VERSION> declaration and the "version 1.02" POD line that change in every module of
+every release.  The change log is not affected, and neither are generated files unless
+their patches were requested with C<include_generated> or C<paths>.
+
 =back
 
 =cut
@@ -553,6 +566,7 @@ sub compare($self, $other, %opts) {
    my $max_size= $opts{max_patch_size} // 200_000;
    my $paths= $opts{paths} && @{ $opts{paths} }? $opts{paths} : undef;
    my $skip_generated= !$paths && !$opts{include_generated};
+   my @versions= ($opts{hide_version_diff} // 1)? ( $self->meta->version, $other->meta->version ) : ();
 
    my ($changes_from)= $self->changes_file;
    my ($changes_to)= $other->changes_file;
@@ -580,11 +594,17 @@ sub compare($self, $other, %opts) {
       elsif ($skip_generated && $file->{path} =~ $generated_file_pattern) {
          $file->{skipped}= 'generated';
       }
+      elsif (@versions and my $hidden= _hide_version_hunks(\$patch, @versions)
+         and $patch !~ /^\@\@ /m
+      ) {
+         $file->{skipped}= 'version';
+      }
       elsif ($max_size && length $patch > $max_size) {
          $file->{skipped}= 'too large';
       }
       elsif ($want_patch) {
          $file->{patch}= $patch;
+         $file->{hidden_version_hunks}= $hidden if $hidden;
       }
       utf8::decode($file->{$_}) for grep defined $file->{$_}, qw( path old_path );
    }
@@ -599,6 +619,31 @@ sub compare($self, $other, %opts) {
       files   => $files,
       stats   => \%stats,
    };
+}
+
+# Remove from a unified diff each hunk which only changes $v_from to $v_to on one line that
+# mentions "version".  Returns the number of hunks removed.
+sub _hide_version_hunks($patch_ref, $v_from, $v_to) {
+   return 0 unless defined $v_from && defined $v_to;
+   s/\Av//i for $v_from, $v_to;
+   return 0 unless length $v_from && length $v_to && $v_from ne $v_to;
+   # A version must not be part of a longer number, like 1.02 within 11.02 or 1.02.3
+   my ($re_from, $re_to)= map qr/(?<![\d.])v?\Q$_\E(?![\d_]|\.\d)/i, $v_from, $v_to;
+   my ($head, @hunks)= split /^(?=\@\@ )/m, $$patch_ref;
+   my $hidden= 0;
+   @hunks= grep {
+      my @del= /^-(.*)$/mg;
+      my @add= /^\+(.*)$/mg;
+      my $is_version_bump= 0;
+      if (@del == 1 && @add == 1 && "$del[0]$add[0]" =~ /version/i) {
+         my ($old, $new)= ($del[0], $add[0]);
+         $is_version_bump= ($old =~ s/$re_from/\0/g) && ($new =~ s/$re_to/\0/g) && $old eq $new;
+      }
+      $hidden++ if $is_version_bump;
+      !$is_version_bump;
+   } @hunks;
+   $$patch_ref= join '', $head, @hunks if $hidden;
+   return $hidden;
 }
 
 =method format_comparison
@@ -664,7 +709,8 @@ sub format_comparison($class, $report, %opts) {
       $out .= sprintf "%s %s%s  +%d -%d%s\n", $letter{$f->{status}} // '?',
          (defined $f->{old_path}? "$f->{old_path} -> " : ''), $f->{path},
          $f->{additions}, $f->{deletions},
-         ($f->{skipped} && $f->{skipped} ne 'changes'? "  [patch omitted: $f->{skipped}]" : '');
+         ($f->{skipped} && $f->{skipped} ne 'changes'? "  [patch omitted: $f->{skipped}]"
+          : $f->{hidden_version_hunks}? "  [version-only hunks hidden: $f->{hidden_version_hunks}]" : '');
    }
 
    if ($opts{patch} // 1) {

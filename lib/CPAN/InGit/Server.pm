@@ -692,6 +692,11 @@ Optional, and may be repeated.  Limit the file comparison to these paths.
 
 Set to C<0> to omit the patches from the response.
 
+=item hide_version_diff
+
+Set to C<0> to show the hunks which only change the version number.
+See L<CPAN::InGit::DistTree/compare>.
+
 =item as
 
 C<json> returns the structure described in L<CPAN::InGit::DistTree/compare>.
@@ -724,6 +729,7 @@ sub serve_dist_diff($c, $archive) {
    my $report= $from_dist->compare($to_dist,
       paths => [ grep length, @{ $c->every_param('path') } ],
       patch => $want_patch,
+      hide_version_diff => ($c->param('hide_version_diff') // 1)? 1 : 0,
    );
    my $as= $c->param('as') // 'html';
    return $c->render(json => $report) if $as eq 'json';
