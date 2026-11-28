@@ -54,7 +54,7 @@ Returns the Blob of the C<cpan_ingit.conf> file, or C<undef> if it doesn't exist
 
 sub BUILD($self, $args, @) {
    $self->load_config if $self->config_blob;
-   $self->name($self->branch? $self->branch->shorthand : '(anonymous)')
+   $self->name($self->branch? $self->parent->local_branch_name($self->branch) : '(anonymous)')
       unless defined $self->name;
 }
 

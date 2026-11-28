@@ -74,8 +74,8 @@ sub git_repo             { shift->parent->git_repo }
 sub BUILD($self, $args, @) {
    # branch supplied by name? look it up
    if (defined $self->{branch} && !ref $self->{branch}) {
-      my $b= Git::Raw::Branch->lookup($self->git_repo, $self->{branch}, 1)
-         or croak "No local branch named '$self->{branch}'";
+      my $b= $self->parent->lookup_branch($self->{branch})
+         or croak "No branch named '$self->{branch}'";
       $self->{branch}= $b;
    }
    # If branch supplied and tree was not, look up the tree
@@ -538,6 +538,10 @@ run 'git commit' in the working directory.
 If you specify 'create_branch', it creates a new branch and updates the L</branch> attribute to
 refer to it.
 
+If L</branch> is a remote-tracking branch (see L<CPAN::InGit/lookup_branch>), the commit is
+made on top of it and becomes a new local branch of the same name which tracks the remote
+one, and the L</branch> attribute is updated to refer to the local branch.
+
 =cut
 
 sub commit($self, $message, %opts) {
@@ -562,6 +566,12 @@ sub commit($self, $message, %opts) {
    if ($opts{create_branch}) {
       $branch= $repo->branch($opts{create_branch}, $commit);
       $self->branch($branch);
+   } elsif ($branch && $branch->is_remote) {
+      # Never write to a remote-tracking branch.  This is the moment 'git switch' would
+      # have created the local branch.
+      my $local= $repo->branch($self->parent->local_branch_name($branch), $commit);
+      $local->upstream($branch);
+      $self->branch($branch= $local);
    } elsif ($branch) {
       # Update the branch
       $branch->target($commit);

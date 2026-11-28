@@ -79,7 +79,7 @@ sub _tree_object($class, $repo, $tree_name, $branch_head_only=0) {
    return undef if $branch_head_only && $kind ne 'branch';
    $name =~ tr{~}{/};
    return eval {
-      $kind eq 'branch'? Git::Raw::Branch->lookup($repo->git_repo, $name, 1)
+      $kind eq 'branch'? $repo->lookup_branch($name)
       : $kind eq 'tag'? Git::Raw::Reference->lookup("refs/tags/$name", $repo->git_repo)
       : $name =~ /\A[0-9a-fA-F]{40}\z/? Git::Raw::Commit->lookup($repo->git_repo, $name)
       : undef;
@@ -345,11 +345,12 @@ sub serve_repo_index($c) {
    my @branches;
    my $index_branches= $c->index_branches // 0;
    if ($index_branches) {
-      for my $branch (sort { $a->shorthand cmp $b->shorthand } $c->cpan_repo->git_repo->branches('local')) {
+      # includes branches which so far exist only on a remote
+      for my $name ($c->cpan_repo->branch_names) {
+         my $branch= eval { $c->cpan_repo->lookup_branch($name) } or next;
          my $tree= $branch->peel('tree');
          next unless $tree->entry_bypath('cpan_ingit.json')
             && $tree->entry_bypath('modules/02packages.details.txt');
-         my $name= $branch->shorthand;
          push @branches, { name => $name, url => $c->_branch_index_url($name) };
       }
    }
