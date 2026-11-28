@@ -14,11 +14,15 @@
       align-items: baseline;
     }
     dt { font-weight: 600; } dd { margin: 0 0 .5rem; }
-    input[type="search"] { font: inherit; padding: .2rem .5rem; width: min(30rem, 90%); flex: 1 1 15rem; }
+    input[type="search"] { font: inherit; padding: .2rem .5rem; flex: 1 1 auto; min-width: 0; }
     button { font: inherit; padding: .2rem 1rem; cursor: pointer; }
     [hidden] { display: none !important; }
-    .filter-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; }
-    .module-progress { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; margin: 1rem 0; }
+    /* Two columns: the options are as narrow as their content, on the right, and the
+       filter input and the module status get the rest. */
+    .filter-controls { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: center; gap: .75rem 1rem; margin: .25rem 0 1rem; }
+    .filter-input { display: flex; gap: .75rem; }
+    .filter-options { display: flex; align-items: center; justify-content: flex-end; gap: .5rem; white-space: nowrap; }
+    .module-progress { display: flex; align-items: center; flex-wrap: wrap; gap: .75rem; }
     .module-progress p { margin: 0; }
     .cve-state { display: inline-flex; align-items: center; gap: .5rem; }
     .cve-spinner { width: 1em; height: 1em; border: 2px solid #c7cfd7; border-top-color: #165ca2; border-radius: 50%; animation: cve-spin .7s linear infinite; }
@@ -27,6 +31,9 @@
     tr.cve-affected { background: #ffe8e8; }
     tr.cve-affected td:nth-child(2) { color: #d00000; font-weight: 700; }
     .cve-report { display: block; white-space: nowrap; }
+    td:first-child > span.submodule { font-size: .85em; padding-left: 1.5rem; color: #44505c; }
+    .submodule-version { color: #74808c; }
+    button.submodule-toggle { display: block; font-size: .85em; margin-left: 1.5rem; padding: 0; border: 0; background: none; color: #165ca2; text-decoration: underline; }
     .table-scroll { overflow-x: auto; margin-bottom: 1rem; }
     table { border-collapse: collapse; width: 100%; text-align: left; }
     th, td { border-bottom: 1px solid #d9e0e6; padding: .5rem; }
@@ -86,25 +93,32 @@
 % }
     </dl>
     <form method="get" id="module-filter-form">
-      <label for="module-filter">Filter modules, versions, or distribution paths (case insensitive)</label><br>
+      <label for="module-filter">Filter modules, versions, or distribution paths (case insensitive)</label>
       <div class="filter-controls">
-        <input id="module-filter" name="filter" type="search" value="<%= $module_page->{filter} %>" autocomplete="off" aria-describedby="filter-help">
-        <noscript><button type="submit">Filter</button></noscript>
-        <button id="check-cves" type="button" hidden>Check CVEs</button>
-        <span id="cve-state" class="cve-state" role="status" aria-live="polite" hidden>
-          <span id="cve-spinner" class="cve-spinner" aria-hidden="true"></span>
-          <span id="cve-message"></span>
-        </span>
-        <label id="only-cves-label" hidden><input id="only-cves" type="checkbox" checked> Only CVEs</label>
+        <div class="filter-input">
+          <input id="module-filter" name="filter" type="search" value="<%= $module_page->{filter} %>" autocomplete="off" aria-describedby="filter-help">
+          <noscript><button type="submit">Filter</button></noscript>
+        </div>
+        <div class="filter-options">
+          <button id="check-cves" type="button" hidden>Check CVEs</button>
+          <span id="cve-state" class="cve-state" role="status" aria-live="polite" hidden>
+            <span id="cve-spinner" class="cve-spinner" aria-hidden="true"></span>
+            <span id="cve-message"></span>
+          </span>
+          <label id="only-cves-label" hidden><input id="only-cves" type="checkbox" checked> Only CVEs</label>
+        </div>
+        <div class="module-progress">
+          <p id="module-status" role="status" aria-live="polite">
+            Showing <%= scalar $module_page->{modules}->@* %> modules<%= $module_page->{complete}? ' (all matches).' : '.' %>
+          </p>
+          <button id="load-more" type="button" <%= $module_page->{next_after}? '' : 'hidden' %>>Load more</button>
+          <button id="load-all" type="button" <%= $module_page->{complete}? 'hidden' : '' %>>Load all</button>
+        </div>
+        <div class="filter-options">
+          <label id="group-modules-label" hidden><input id="group-modules" type="checkbox"> Group by Dist</label>
+        </div>
       </div>
     </form>
-    <div class="module-progress">
-      <p id="module-status" role="status" aria-live="polite">
-        Showing <%= scalar $module_page->{modules}->@* %> modules<%= $module_page->{complete}? ' (all matches).' : '.' %>
-      </p>
-      <button id="load-more" type="button" <%= $module_page->{next_after}? '' : 'hidden' %>>Load more</button>
-      <button id="load-all" type="button" <%= $module_page->{complete}? 'hidden' : '' %>>Load all</button>
-    </div>
     <div class="table-scroll">
       <table>
         <thead><tr><th scope="col">Module</th><th scope="col">Version</th>
