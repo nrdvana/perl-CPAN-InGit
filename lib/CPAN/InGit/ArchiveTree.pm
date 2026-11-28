@@ -94,17 +94,33 @@ sub load_config($self) {
 }
 
 sub _unpack_config($self, $config) {
-   for (qw( default_import_sources corelist_perl_version canonical_url )) {
+   for (qw( default_import_sources corelist_perl_version canonical_url repo_web_url branch_web_url )) {
       $self->$_($config->{$_}) if defined $config->{$_};
    }
 }
 
 sub _pack_config($self, $config) {
-   for (qw( default_import_sources corelist_perl_version canonical_url )) {
+   for (qw( default_import_sources corelist_perl_version canonical_url repo_web_url branch_web_url )) {
       my $val= $self->$_;
       $val= "$val" if ref $val eq 'version';
       $config->{$_}= $val;
    }
+}
+
+=method commit_web_url
+
+  my $url= $tree->commit_web_url($commit_id);
+
+Return the URL of a commit in the web interface of L</repo_web_url>, or C<undef> if that is
+not configured.
+
+=cut
+
+sub commit_web_url($self, $commit_id) {
+   my $url= $self->repo_web_url;
+   return undef unless defined $url && length $url;
+   return $url if $url =~ s/\{commit\}/$commit_id/g;
+   return $url =~ s{/*\z}{/commit/$commit_id}r;
 }
 
 sub write_config($self) {
@@ -129,9 +145,25 @@ List of other branch names which the L</import_modules> should search.
 Version of perl which should be considered when deciding whether a module already exists in the
 core distribution or whether it should be fetched from CPAN.
 
+=attribute repo_web_url
+
+The URL of this Git repository in a web interface such as GitHub, GitLab, or Gitea, like
+C<https://github.com/example/my-darkpan>.  It is used by L</commit_web_url>.  For an
+interface whose commit pages are not at C<< $repo_web_url/commit/$id >>, give the complete
+URL of a commit with C<{commit}> where the commit ID belongs, like
+C<https://git.example.com/cgit/my-darkpan/commit/?id={commit}>.
+
+=attribute branch_web_url
+
+The URL of this branch in the web interface of the Git repository, like
+C<https://github.com/example/my-darkpan/tree/main>.  L<CPAN::InGit::Server> links to it from
+the page of a branch, and links to L</commit_web_url> from the page of a tag or commit.
+
 =cut
 
 has canonical_url          => ( is => 'rw' );
+has repo_web_url           => ( is => 'rw' );
+has branch_web_url         => ( is => 'rw' );
 has default_import_sources => ( is => 'rw' );
 has corelist_perl_version  => ( is => 'rw', default => '5.008009' );
 
