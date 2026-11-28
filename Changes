@@ -1,3 +1,4 @@
+0.007 - 2026-11-27
   - cpangit-add
      - New feature `--local` imports a dist to L/LO/LOCAL for customization
        and sets this local version as the provider for the contained modules.
@@ -39,6 +40,8 @@
      - New views of a distribution: ~changes, ~meta, and ~diff?to=OTHER_DIST
      - The "Src. Ver." column of the index links to a ~diff of the pinned
        distribution vs. the one in the import source.
+     - The front-end can now collapse modules from the same dist and matching
+       prefix, for readability.
 
 0.006 - 2026-10-29
   - Server:
