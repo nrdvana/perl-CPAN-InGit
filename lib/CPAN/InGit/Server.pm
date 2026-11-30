@@ -8,6 +8,18 @@ This controller serves paths that can be used directly as a CPAN Mirror by tools
 By default, it serves all branches, but you can also configure it to serve only a single branch.
 It serves content directly from the Git repo and does not need a working directory checked out.
 
+Each tree also has an index page for people, where the modules of the branch can be searched,
+compared with the versions available from the branch's import source, and checked for known
+CVEs (see L<CPAN::InGit::Advisories>).
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/nrdvana/perl-CPAN-InGit/main/screenshot.png"
+  alt="Module index of a branch, with a release highlighted as affected by a CVE"
+  style="max-width:100%"></p>
+
+=end html
+
 =cut
 
 use Carp;
