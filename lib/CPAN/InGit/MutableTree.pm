@@ -29,6 +29,13 @@ directory and add them to the Git index, where the user can commit them.
 
 use Carp;
 use Moo;
+BEGIN {
+   # Don't actually need SSLeay here, but if it loads after Git::Raw it can
+   # trigger a segfault per https://github.com/jacquesg/p5-Git-Raw/issues/231
+   # and the only workaround is to make sure Net::SSLeay loads first.
+   eval 'require Net::SSLeay';
+   # Once Git::Raw is fixed upstream, this can go away.
+}
 use Git::Raw::Index;
 use Scalar::Util 'blessed';
 use v5.36;

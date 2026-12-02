@@ -3,6 +3,13 @@ package CPAN::InGit;
 # VERSION
 # ABSTRACT: Manage custom CPAN trees to pin versions for your projects
 
+BEGIN {
+   # Don't actually need SSLeay here, but if it loads after Git::Raw it can
+   # trigger a segfault per https://github.com/jacquesg/p5-Git-Raw/issues/231
+   # and the only workaround is to make sure Net::SSLeay loads first.
+   eval 'require Net::SSLeay';
+   # Once Git::Raw is fixed upstream, this can go away.
+}
 use Git::Raw::Repository;
 use Archive::Tar;
 use Archive::Tar::Constant; # for constants to be avilable at compile time
