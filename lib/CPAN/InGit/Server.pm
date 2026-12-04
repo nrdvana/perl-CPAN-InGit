@@ -180,11 +180,12 @@ sub tree_cache($c) {
    # back-compat: check "branch_cache"
    $c->stash->{tree_cache} //= $c->stash->{branch_cache} // do {
       warn "no tree_cache or branch_cache, creating temporary";
-      $c->_new_cache
+      $c->_new_cache($c->tree_cache_limit)
    }
 }
 
-sub tree_cache_limit($c) { $c->stash('tree_cache_limit') // 20 }
+our $tree_cache_limit //= 20;
+sub tree_cache_limit($c) { $c->stash('tree_cache_limit') // $tree_cache_limit }
 sub branch_head_only($c) { $c->stash('branch_head_only') }
 sub index_branches($c) { $c->stash('index_branches') }
 sub browse_dists($c) { $c->stash('browse_dists') }
@@ -199,15 +200,16 @@ sub _share_dir {
    return $dir;
 }
 
-sub _new_cache($c) {
+# Called as a class method by mount, so the limit is passed rather than read from the stash
+sub _new_cache($class, $limit) {
    # the 'recent_limit' feature was added in 0.20, but 0.25 has important bug fixes
    state $have_tree_rb_xs= eval 'use Tree::RB::XS 0.25; 1';
    my %hash;
    tie %hash, 'Tree::RB::XS',
          track_recent => 1,
          lookup_updates_recent => 1,
-         recent_limit => $c->tree_cache_limit
-      if $have_tree_rb_xs && $c->tree_cache_limit > 0;
+         recent_limit => $limit
+      if $have_tree_rb_xs && $limit > 0;
    \%hash;
 }
 
@@ -310,7 +312,7 @@ sub mount($class, $base_route, $cpan_repo, %options) {
    my $atree= $options{archive_tree};
    my $app= delete $options{app};
    # Single-tree mounts also cache any configured import source branches.
-   $options{branch_cache} //= $class->_new_cache
+   $options{branch_cache} //= $class->_new_cache($options{tree_cache_limit} // $tree_cache_limit)
       unless defined $options{tree_cache};
    # This function could be called multiple times to mount various repos at different paths,
    # so each instance needs a different route namespace.
