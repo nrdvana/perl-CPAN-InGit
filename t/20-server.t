@@ -6,6 +6,7 @@ use Archive::Tar;
 use File::Temp;
 use IO::Compress::Gzip qw(gzip $GzipError);
 use IO::Compress::Zip qw(zip $ZipError);
+use IO::Uncompress::Gunzip qw(gunzip $GunzipError);
 use Test::Mojo;
 use Mojo::Server::PSGI;
 use Time::Piece;
@@ -887,6 +888,74 @@ subtest tree_cache => sub {
    CPAN::InGit::Server->mount($b->app->routes->any('/'), $repo, app => $b->app, tree_cache => $branches);
    $b->get_ok("/b$_/modules/")->status_is(200)->json_is('/modules/0/version', "$_.00") for 1..21;
    is( scalar keys %$branches, 21, 'every branch stays cached' );
+};
+
+subtest etags => sub {
+   my $dir= File::Temp->newdir;
+   my $repo= CPAN::InGit->new(repo => Git::Raw::Repository->init($dir, 1));
+   my $tree= CPAN::InGit::MutableTree->new(parent => $repo);
+   $tree->set_path('cpan_ingit.json', \'{}');
+   $tree->set_path('modules/02packages.details.txt', \$package_details_txt);
+   $tree->set_path('authors/id/A/AB/ABC/Foo-1.0.tar.gz', \'archive bytes');
+   $tree->set_path('authors/id/A/AB/ABC/notes.txt', \("notes\n" x 100));
+   $tree->set_path('authors/id/L/LO/LOCAL/Bar-1.0.meta', \'{"name":"Bar","version":"1.0"}');
+   $tree->set_path('authors/id/L/LO/LOCAL/Bar-1.0/lib/Bar.pm', \"package Bar;\n1;\n");
+   my $commit= $tree->commit('ETags', create_branch => 'main');
+   my $t= Test::Mojo->new('Mojolicious');
+   CPAN::InGit::Server->mount($t->app->routes->any('/'), $repo, app => $t->app, serve_commits => 1);
+   my $revalidate= sub ($url, $label) {
+      $t->get_ok($url)->status_is(200);
+      my ($etag, $body)= ($t->tx->res->headers->etag, $t->tx->res->body);
+      ok( length $etag, "$label has an ETag" );
+      $t->get_ok($url => { 'If-None-Match' => $etag })->status_is(304)->content_is('')
+         ->header_is(ETag => $etag);
+      $t->get_ok($url => { 'If-None-Match' => '"other", '.$etag })->status_is(304);
+      $t->get_ok($url => { 'If-None-Match' => '"other"' })->status_is(200)->header_is(ETag => $etag);
+      is( $t->tx->res->body, $body, "$label: same content for the same ETag" );
+      return $etag;
+   };
+
+   my $file_id= $tree->get_path('authors/id/A/AB/ABC/Foo-1.0.tar.gz')->[0]->id;
+   is( $revalidate->('/main/authors/id/A/AB/ABC/Foo-1.0.tar.gz', 'file'), qq{"$file_id"}, 'blob ID' );
+   $t->header_is('Cache-Control', 'no-cache');
+   $t->get_ok('/~commit/'.$commit->id.'/authors/id/A/AB/ABC/Foo-1.0.tar.gz')->status_is(200)
+      ->header_is(ETag => qq{"$file_id"})->header_is('Cache-Control', 'max-age=31536000, immutable');
+
+   like( $revalidate->('/main/authors/id/A/AB/ABC/notes.txt.gz', 'gzipped file'), qr{^W/"[0-9a-f]{40}\.gz"\z} );
+   my $gz= $t->tx->res->body;
+   $t->get_ok('/main/authors/id/A/AB/ABC/notes.txt.gz');
+   is( $t->tx->res->body, $gz, 'gzip output is reproducible' );
+   like( $revalidate->('/main/authors/id/L/LO/LOCAL/Bar-1.0.tar.gz', 'generated archive'), qr{^W/"} );
+   is( $revalidate->('/main/modules/02packages.details.txt', 'package index'),
+      '"'.$tree->get_path('modules/02packages.details.txt')->[0]->id.'"', 'package index ETag' );
+
+   # The compressed package index is kept for each tree
+   my $gzipped= 0;
+   {
+      no warnings 'redefine';
+      my $orig= \&CPAN::InGit::Server::gzip;
+      local *CPAN::InGit::Server::gzip= sub { ++$gzipped; goto $orig };
+      my $packages_gz= $revalidate->('/main/modules/02packages.details.txt.gz', 'compressed package index');
+      $t->get_ok('/main/modules/02packages.details.txt.gz')->status_is(200);
+      is( $gzipped, 1, 'compressed once' );
+      gunzip \$t->tx->res->body => \my $text or die;
+      is( $text, $package_details_txt, 'content' );
+
+      # Pages, which are generated from the index and sources
+      my $html= $revalidate->('/main/', 'index page');
+      my $json= $revalidate->('/main/modules/', 'module list');
+      $t->get_ok('/main/modules/?filter=a')->status_is(200);
+      isnt( $t->tx->res->headers->etag, $json, 'the query is part of the ETag' );
+
+      # A new commit changes what is generated, and is compressed again
+      $tree->set_path('modules/02packages.details.txt', \($package_details_txt =~ s/1\.01/1.02/r));
+      $tree->commit('Update index');
+      for (['/main/modules/02packages.details.txt.gz', $packages_gz], ['/main/', $html], ['/main/modules/', $json]) {
+         $t->get_ok($_->[0] => { 'If-None-Match' => $_->[1] })->status_is(200);
+         isnt( $t->tx->res->headers->etag, $_->[1], "new ETag for $_->[0]" );
+      }
+      is( $gzipped, 2, 'compressed again for the new index' );
+   }
 };
 
 subtest mounted_urls => sub {

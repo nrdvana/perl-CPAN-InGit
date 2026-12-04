@@ -36,6 +36,7 @@ BEGIN { *_is_unsafe_path= *CPAN::InGit::MutableTree::_is_unsafe_path; }
 use File::ShareDir ();
 use Mojo::File 'path';
 use Mojo::Util 'url_escape';
+use Digest::SHA 'sha1_hex';
 use Mojo::URL;
 use Mojo::Date;
 use Mojolicious::Static;
@@ -366,6 +367,15 @@ L<CPAN::InGit::MutableTree/import_from_archive>).
 Files in C<share/public> are served verbatim under C<~static/> within the mount,
 using Mojo's static file handler.
 
+Responses have an C<ETag> derived from the Git objects they are built from (the blob of a
+file, or the trees and package indexes behind a generated page), and C<Cache-Control: no-cache>,
+so a client or proxy that has a response can revalidate it, and the server answers C<304 Not
+Modified> without generating anything.  Files of a specific commit (C</~commit/SHA1/authors/...>)
+are marked C<immutable>.  Generated output is reproducible, so the same ETag always means the
+same bytes.  CPAN clients generally don't revalidate, so a busy server benefits from a caching
+reverse proxy in front of it.  The gzipped C<02packages.details.txt.gz> of each cached tree is
+kept in memory, because every client downloads it.
+
 The C<~branch>, C<~tag>, and C<~commit> prefixes are followed by a single path component that
 unambiguously represents a tree; branch and tag names containing '/' have that character
 replaced by '~'.  In the last form, path components are consumed from the URL in sequence until
@@ -654,28 +664,44 @@ sub serve_module_list($c) {
    return undef unless $c->check_tree_exists;
    return $c->render(status => 400, json => { error => 'Supply only one of after and before' })
       if defined $c->param('after') && defined $c->param('before');
-   my $index= $c->_module_index($c->archive_tree)
+   my $atree= $c->archive_tree;
+   my $blob= $atree->package_details_blob;
+   return $c->render(status => 404, json => { error => 'No package index in this tree' })
+      unless $blob && $blob->is_blob;
+   my $sources= $c->_import_sources;
+   return if $c->_fresh($c->_page_etag(json => $blob->id,
+      map +($_->{name}, $_->{tree}->tree->id), @$sources));
+   my $index= $c->_module_index($atree)
       or return $c->render(status => 404, json => { error => 'No package index in this tree' });
-   $c->render(json => $c->_module_page($index, $c->_import_sources));
+   $c->render(json => $c->_module_page($index, $sources));
 }
 
 sub serve_index($c) {
    return undef unless $c->check_tree_exists;
-   my $index= $c->_module_index($c->archive_tree)
-      or return $c->_render_text(404, 'No package index in this tree');
    my $atree= $c->archive_tree;
+   my $blob= $atree->package_details_blob;
+   return $c->_render_text(404, 'No package index in this tree') unless $blob && $blob->is_blob;
    my ($commit, $is_branch)= $c->_tree_commit($atree, $c->tree_name? $c->_tree_object($c->cpan_repo, $c->tree_name) : undef);
+   my $sources= $c->_import_sources;
+   my @source_commits= map scalar $c->_tree_commit($_->{tree}), @$sources;
+   # Everything shown on the page is determined by these, so a client with the page can
+   # revalidate it without the work of building it
+   return if $c->_fresh($c->_page_etag(html => $blob->id, $atree->tree->id,
+      ($commit? ($commit->id, $is_branch? 1 : 0) : ()),
+      (map +($_->{name}, $_->{tree}->tree->id), @$sources), map $_ && $_->id, @source_commits));
+   my $index= $c->_module_index($atree)
+      or return $c->_render_text(404, 'No package index in this tree');
    # The page of a branch links to the branch, and anything else links to its commit
    my $web_url= !$commit? undef
       : $is_branch && length($atree->branch_web_url // '')? $atree->branch_web_url
       : $atree->commit_web_url($commit->id);
    my $route_ns= $c->stash('cpan_ingit_route_ns');
-   my $sources= $c->_import_sources;
    my $module_page= $c->_module_page($index, $sources);
-   for my $source (@$sources) {
+   for my $i (0..$#$sources) {
+      my $source= $sources->[$i];
       my $url= $c->tree_name? $c->_branch_index_url($source->{name}) : $source->{tree}->canonical_url;
       $source->{url}= $url if defined $url && "$url" =~ m{\A(?:/(?!/)|https?://)}i;
-      my $source_commit= $c->_tree_commit($source->{tree});
+      my $source_commit= $source_commits[$i];
       $source->{commit_date}= _date_view($source_commit->time) if $source_commit;
       $source->{index_updated}= _date_view(($source->{index} // {})->{updated});
    }
@@ -975,10 +1001,24 @@ Serve C<< modules/02packages.details.txt[.gz] >>.
 
 sub serve_package_details($c) {
    return undef unless $c->check_tree_exists;
-   my $blob= $c->archive_tree->package_details_blob;
+   my $atree= $c->archive_tree;
+   my $blob= $atree->package_details_blob;
+   return $c->_render_text(404, 'No package index in this tree') unless $blob && $blob->is_blob;
    $c->respond_to(
-      txt      => sub { $c->render(text => $blob->content) },
-      'txt.gz' => sub { $c->render_gzipped($blob->content, '02packages.details.txt.gz') },
+      txt      => sub {
+         return if $c->_fresh($blob->id);
+         $c->render(text => $blob->content);
+      },
+      'txt.gz' => sub {
+         return if $c->_fresh(qq{W/"${\ $blob->id }.gz"});
+         # Every CPAN client downloads this, and doesn't revalidate, so keep the compressed
+         # copy of the current index of each cached tree
+         my $gz= $atree->{_server_packages_gz};
+         $gz= $atree->{_server_packages_gz}= [ $blob->id, _gzip($blob->content) ]
+            unless $gz && $gz->[0] eq $blob->id;
+         $c->_attachment('02packages.details.txt.gz');
+         $c->render(data => ${ $gz->[1] });
+      },
    );
 }
 
@@ -1013,13 +1053,16 @@ sub serve_author_file($c) {
    $c->log->debug("Path $path is ".($ent? ($ent->[0]->is_blob? 'blob ':'tree ').$ent->[0]->id : '<undef>'));
    if ($ent) {
       if ($ent->[0]->is_blob) {
+         return if $c->_fresh($ent->[0]->id, 1);
          $c->_attachment($basename);
          $c->render(data => $ent->[0]->content);
       } else {
          $c->_render_text(403, 'not a file');
       }
    }
-   elsif (($c->archive_tree->dist_storage($author_path) // '') eq 'unpacked') {
+   elsif (my $dir= $c->archive_tree->_unpacked_dist_dir($author_path)) {
+      # The archive is generated reproducibly from the tree of the unpacked distribution
+      return if $c->_fresh($c->_page_etag(distfile => $dir->id, $Archive::Tar::VERSION), 1);
       my $archive= $c->archive_tree->get_distfile($author_path);
       $c->_attachment($basename);
       $c->render(data => $$archive);
@@ -1028,18 +1071,13 @@ sub serve_author_file($c) {
       && ($ent= $c->archive_tree->get_path($1)) && $ent->[0]->is_blob
    ) {
       $c->log->debug("Path $1 is ".$ent->[0]->id.', will gzip it');
+      return if $c->_fresh(qq{W/"${\ $ent->[0]->id }.gz"}, 1);
       $c->render_gzipped($ent->[0]->content, $basename);
    }
    else {
       $c->_render_text(404, 'No such path in branch');
    }
 }
-
-=method render_gzipped
-
-Serve content after gzipping it and setting the content type to C<< application/gzip >>.
-
-=cut
 
 # Headers for downloading a file named $filename.  The name comes from the request, so it is
 # quoted safely: an ASCII fallback, plus the exact name in RFC 6266 form if it differs.  Nothing
@@ -1060,16 +1098,49 @@ sub _attachment($c, $filename) {
    $h->content_disposition($disposition);
 }
 
+# Set the ETag and Cache-Control of the response, and if the client already has this version,
+# respond with 304 and return true.  ETags come from the Git objects a response is built from,
+# so revalidating costs only the lookups needed to find them.  Content which can't change is
+# marked immutable when it is part of a specific commit.
+sub _fresh($c, $etag, $immutable= 0) {
+   $c->res->headers->cache_control(
+      $immutable && ($c->tree_name // '') =~ m{\A~commit/}? 'max-age=31536000, immutable' : 'no-cache');
+   return 0 unless $c->is_fresh(etag => $etag);
+   $c->rendered(304);
+   return 1;
+}
+
+# A weak ETag for a generated response: a hash of its inputs, the settings of the mount which
+# affect it, the request's query, and the code and templates which generate it
+sub _page_etag($c, @parts) {
+   state $templates= sha1_hex(map $c->_share_dir->child($_)->slurp, qw( archive_tree_index.html.ep ));
+   return 'W/"'.sha1_hex(join "\0", map $_ // '', @parts, $templates, $CPAN::InGit::VERSION,
+      $c->tree_name, $c->browse_dists? 1 : 0, $c->module_index_max_rows,
+      $c->req->url->query->to_string).'"';
+}
+
 # Messages may contain parts of the request, so they must not be interpreted as HTML
 sub _render_text($c, $status, $text) {
    $c->res->headers->header('X-Content-Type-Options' => 'nosniff');
    $c->render(status => $status, text => $text, format => 'txt');
 }
 
+# Compress reproducibly (no timestamp), so the same input gives the same bytes and ETag
+sub _gzip($data) {
+   gzip \$data => \my $gzipped, Time => 0, Minimal => 1
+     or croak "gzip failed: $GzipError";
+   return \$gzipped;
+}
+
+=method render_gzipped
+
+Serve content after gzipping it and setting the content type to C<< application/gzip >>.
+The output has no timestamp, so the same content always gives the same bytes.
+
+=cut
+
 sub render_gzipped($c, $data, $filename='') {
-   my $gzipped;
-   gzip \$data => \$gzipped
-     or return $c->reply->exception("gzip failed: $GzipError");
+   my $gzipped= ${ _gzip($data) };
    if (length $filename) {
       $c->_attachment($filename);
    } else {
