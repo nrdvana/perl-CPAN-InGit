@@ -187,7 +187,8 @@ sub _archive_tree_for($c, $tree_name) {
    # One cache entry per commit, however the hex digits of its id are cased
    $tree_name= lc $tree_name if $tree_name =~ m{\A~commit/};
    my $atree= $cache->{$tree_name};
-   if ($atree && (!$current_tree || $atree->tree->id ne $current_tree->id)) {
+   # Compare with the tree it was loaded from: a mirror's tree changes as it fetches files
+   if ($atree && (!$current_tree || ($atree->{_server_loaded_tree} // '') ne $current_tree->id)) {
       delete $cache->{$tree_name};
       $atree= undef;
    }
@@ -200,6 +201,7 @@ sub _archive_tree_for($c, $tree_name) {
          $name =~ tr{~}{/};
          $atree->name($name);
          $c->_restrict_upstream($atree);
+         $atree->{_server_loaded_tree}= $current_tree->id;
          $cache->{$tree_name}= $atree;
          $c->_trim_tree_cache($cache);
       }
@@ -666,7 +668,8 @@ sub _module_page($c, $index, $sources) {
    };
 }
 
-sub serve_module_list($c) {
+sub serve_module_list($c) { $c->_catch_download_limit(\&_serve_module_list) }
+sub _serve_module_list($c) {
    return undef unless $c->check_tree_exists;
    return $c->render(status => 400, json => { error => 'Supply only one of after and before' })
       if defined $c->param('after') && defined $c->param('before');
@@ -682,7 +685,8 @@ sub serve_module_list($c) {
    $c->render(json => $c->_module_page($index, $sources));
 }
 
-sub serve_index($c) {
+sub serve_index($c) { $c->_catch_download_limit(\&_serve_index) }
+sub _serve_index($c) {
    return undef unless $c->check_tree_exists;
    my $atree= $c->archive_tree;
    my $blob= $atree->package_details_blob;
@@ -809,6 +813,7 @@ sub _find_dist($c, $archive, $source_name=undef) {
          # A mirror may download the dist into the cache, but only if it is allowed to fetch
          $tree->get_dist($archive, fetch => ($tree->can('autofetch') && $tree->autofetch));
       };
+      die $@ if blessed($@) && $@->isa('CPAN::InGit::DownloadLimit');
       $c->log->warn("Could not read $archive in ".$tree->name.": $@") if $@;
       return $dist if $dist;
    }
@@ -1005,7 +1010,8 @@ Serve C<< modules/02packages.details.txt[.gz] >>.
 
 =cut
 
-sub serve_package_details($c) {
+sub serve_package_details($c) { $c->_catch_download_limit(\&_serve_package_details) }
+sub _serve_package_details($c) {
    return undef unless $c->check_tree_exists;
    my $atree= $c->archive_tree;
    my $blob= $atree->package_details_blob;
@@ -1039,7 +1045,8 @@ paths are not found.
 
 =cut
 
-sub serve_author_file($c) {
+sub serve_author_file($c) { $c->_catch_download_limit(\&_serve_author_file) }
+sub _serve_author_file($c) {
    return undef unless $c->check_tree_exists;
    my $author_path= $c->stash->{author_path};
    # cpanm adds extra '/' when the path name doesn't match the expected A/AU/AUTHOR format
@@ -1123,6 +1130,17 @@ sub _page_etag($c, @parts) {
    return 'W/"'.sha1_hex(join "\0", map $_ // '', @parts, $templates, $CPAN::InGit::VERSION,
       $c->tree_name, $c->browse_dists? 1 : 0, $c->module_index_max_rows,
       $c->req->url->query->to_string).'"';
+}
+
+# Run an action, and if it needed to download beyond the download_limit of the CPAN::InGit
+# object (cpangit-server --max-cache-size), respond 503 instead of failing
+sub _catch_download_limit($c, $action) {
+   my $ok= eval { $action->($c); 1 };
+   return 1 if $ok;
+   my $err= $@;
+   die $err unless blessed($err) && $err->isa('CPAN::InGit::DownloadLimit');
+   $c->log->warn("$err");
+   return $c->_render_text(503, "$err");
 }
 
 # Messages may contain parts of the request, so they must not be interpreted as HTML

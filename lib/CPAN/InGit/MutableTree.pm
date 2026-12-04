@@ -43,6 +43,8 @@ use v5.36;
 
 # Default limits of import_from_archive.  0 means no limit.
 our %archive_limits;
+# import_from_archive calls update_tree after adding this many bytes, to release the blobs
+our $update_tree_bytes= 32 << 20;
 $archive_limits{max_files}      //= 40_000;  # Paws has 30_166!
 $archive_limits{max_total_size} //= 200 << 20; # Excludes a few containing massive databases;
 $archive_limits{max_file_size}  //= 30 << 20;  # if you need them, just raise the limits.
@@ -435,6 +437,8 @@ sub _mkfile($path, $scalarref, $mode) {
 Unpack a tar (optionally compressed with gzip, bzip2, or xz if L<IO::Uncompress::UnXz> is
 installed) or zip archive into the tree.  The files are streamed into Git's object storage one
 at a time, so memory use is about the size of the largest file rather than the whole archive.
+(Without a working directory, the files are added to the tree as pending changes, which hold
+their contents, so it calls L</update_tree> after each 32MB to keep that bounded too.)
 
 Directory entries are ignored, and paths are added to the tree exactly as they appear in the
 archive (minus a leading C<./>).  This dies if a member is anything other than a file,
@@ -492,7 +496,8 @@ sub import_from_archive($self, $archive, %opts) {
    ref $archive eq 'SCALAR' or croak "Archive must be a scalar ref of bytes";
    my $repo= $self->git_repo;
 
-   # Phase 1: stream the files into object storage, collecting { name => [ $blob, $mode ] | {...} }
+   # Phase 1: stream the files into object storage, collecting { name => [ $blob_id, $mode ] | {...} }
+   # Only the IDs are kept, because a Git::Raw::Blob object holds the whole content in memory.
    my (%files, $file_count);
    my $add= sub ($path, $content, $mode) {
       $path =~ s{\A(?:\./)+}{};
@@ -516,7 +521,7 @@ sub import_from_archive($self, $archive, %opts) {
             ? "Conflicting archive paths '$path' and '$path/...' in $label"
             : "Duplicate archive path '$path' in $label");
       }
-      $node->{$name}= [ Git::Raw::Blob->create($repo, $$content), $mode ];
+      $node->{$name}= [ Git::Raw::Blob->create($repo, $$content)->id, $mode ];
    };
    if ($$archive =~ /\APK[\x03\x05\x07]/) {
       _stream_zip($archive, $label, \%limit, $add);
@@ -563,14 +568,24 @@ sub import_from_archive($self, $archive, %opts) {
    }
    # Symlinks written to a working directory must stay inside it
    if (defined $workdir) {
-      _check_symlink_target($_->[0], $_->[1]) for grep $_->[2] == 0120000, @write;
+      _check_symlink_target($_->[0], Git::Raw::Blob->lookup($repo, $_->[1])) for grep $_->[2] == 0120000, @write;
    }
 
    # Phase 3: apply.  For a working directory, this reads each file back out of storage.
    local $self->{_defer_index_write}= 1;
    my $ok= eval {
       $self->set_path($_, undef) for sort keys %remove;
-      $self->set_path($_->[0], $_->[1], mode => $_->[2]) for @write;
+      my $pending= 0;
+      for (@write) {
+         my $blob= Git::Raw::Blob->lookup($repo, $_->[1]);
+         $self->set_path($_->[0], $blob, mode => $_->[2]);
+         # The pending changes of a tree hold their Blob objects, and so their contents, until
+         # update_tree.  Fold them into tree objects now and then to keep memory bounded.
+         if (!defined $workdir && ($pending += $blob->size) >= $update_tree_bytes) {
+            $self->update_tree;
+            $pending= 0;
+         }
+      }
       1;
    };
    my $err= $@;

@@ -907,6 +907,46 @@ subtest tree_cache => sub {
    is( scalar keys %$branches, 21, 'every branch stays cached' );
 };
 
+subtest download_limit => sub {
+   # A fake upstream with a newer package index than the mirror's, and any author file
+   my $new_index= $package_details_txt =~ s/^Last-Updated:.*$/'Last-Updated: '.gmtime->strftime('%a, %d %b %Y %H:%M:%S GMT')/mer;
+   $new_index =~ s/1\.01/9.99/;
+   gzip \$new_index => \my $new_index_gz or die;
+   no warnings 'once';
+   local *MockUA::get= sub ($self, $url) { bless { url => $url }, 'MockTx' };
+   local *MockTx::result= sub ($self) { $self };
+   local *MockTx::is_success= sub ($self) { 1 };
+   local *MockTx::code= sub ($self) { 200 };
+   local *MockTx::message= sub ($self) { 'OK' };
+   local *MockTx::body= sub ($self) { $self->{url} =~ /02packages/? $new_index_gz : "content of $self->{url}" };
+   my $dir= File::Temp->newdir;
+   my $repo= CPAN::InGit->new(repo => Git::Raw::Repository->init($dir, 1), useragent => bless({}, 'MockUA'));
+   $repo->update_allowed_upstreams('+https://upstream.invalid/cpan/');
+   my $mtree= CPAN::InGit::MutableTree->new(parent => $repo);
+   $mtree->set_path('cpan_ingit.json', \'{"upstream_url":"https://upstream.invalid/cpan/","autofetch":1,"package_details_max_age":60}');
+   $mtree->set_path('modules/02packages.details.txt', \$package_details_txt);
+   $mtree->commit('Mirror with an old index', create_branch => 'mirror');
+   $repo->download_limit(1);
+   my @warnings;
+   Log::Any::Adapter->set({ lexically => \my $guard }, 'Capture', text => \@warnings, log_level => 'warning');
+   my $t= Test::Mojo->new('Mojolicious');
+   CPAN::InGit::Server->mount($t->app->routes->any('/'), $repo, app => $t->app);
+   $t->get_ok('/mirror/authors/id/A/AB/ABC/One-1.0.tar.gz')->status_is(200)->content_like(qr/content of/,
+      'the first download reaches the limit');
+   $t->get_ok('/mirror/authors/id/A/AB/ABC/Two-1.0.tar.gz')->status_is(503)
+      ->content_like(qr{^Not downloading authors/id/A/AB/ABC/Two-1\.0\.tar\.gz: this process has reached its download limit of 1 bytes})
+      ->content_type_like(qr{^text/plain});
+   $t->get_ok('/mirror/authors/id/A/AB/ABC/One-1.0.tar.gz')->status_is(200, 'downloaded file is still served');
+   $t->get_ok('/mirror/modules/02packages.details.txt')->status_is(200)->content_is($package_details_txt,
+      'the old package index is kept');
+   $t->get_ok('/mirror/modules/?filter=1.01')->status_is(200)->json_is('/modules/0/version', '1.01');
+   $t->get_ok('/mirror/')->status_is(200);
+   is( scalar(grep /Keeping the old package index of mirror/, @warnings), 1, 'warned once' );
+   $repo->download_limit(0);
+   $t->get_ok('/mirror/modules/02packages.details.txt')->status_is(200)->content_is($new_index,
+      'without the limit, the index is refreshed');
+};
+
 subtest etags => sub {
    my $dir= File::Temp->newdir;
    my $repo= CPAN::InGit->new(repo => Git::Raw::Repository->init($dir, 1));

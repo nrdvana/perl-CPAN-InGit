@@ -328,6 +328,25 @@ subtest import_from_archive => sub {
                 [ 'Dist-1/lib/Dist.pm', "package Dist;\n1;\n" ], [ 'Dist-1/latest', 'lib/Dist.pm', 0120000 ] );
    my @formats= ('tar', 'gz', 'bz2', (eval { require IO::Compress::Xz; 1 }? 'xz' : ()));
    note "IO::Compress::Xz not installed; skipping .tar.xz" unless grep $_ eq 'xz', @formats;
+   # Blob objects hold their content, so pending changes are folded into trees as they grow
+   {
+      local $CPAN::InGit::MutableTree::update_tree_bytes= 250;
+      my @many= map [ sprintf('Many-1/file%02d', $_), ('x' x 99)."$_" ], 1..20;
+      my $t= CPAN::InGit::MutableTree->new(parent => $cpan_repo);
+      my $updates= 0;
+      no warnings 'redefine';
+      my $orig= \&CPAN::InGit::MutableTree::update_tree;
+      local *CPAN::InGit::MutableTree::update_tree= sub { ++$updates; goto $orig };
+      $t->import_from_archive(\make_archive('gz', @many), name => 'Many-1.tar.gz');
+      is( $updates, 6, 'update_tree after every 250 bytes' );
+      my $pending= 0;
+      my $count; $count= sub ($n) { ref $_ eq 'HASH'? $count->($_) : ++$pending for values %$n };
+      $count->($t->_changes);
+      undef $count;
+      ok( $pending <= 2, "few files pending ($pending)" );
+      is( [ map $t->get_path($_->[0])->[0]->content, @many ], [ map $_->[1], @many ], 'every file imported' );
+   }
+
    for my $format (@formats, 'zip') {
       my $t= CPAN::InGit::MutableTree->new(parent => $cpan_repo);
       my @f= $format eq 'zip'? (grep !$_->[2], @files) : @files; # no modes or symlinks in zip

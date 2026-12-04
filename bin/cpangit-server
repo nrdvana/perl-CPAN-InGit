@@ -109,6 +109,25 @@ the request of any client, within the limits below.
 Do not use this when facing un-trusted networks if you are also mirroring an external URL; an
 attacker could trigger downloads of unlimited upstream packages and use unlimited disk space.
 
+=item --max-cache-size=SIZE
+
+The total size of the files the server may download from upstreams (for mirror branches with
+autofetch) before it stops downloading.  The default is 10G, and C<0> means no limit.  SIZE is
+a number of bytes with an optional suffix of C<K>, C<M> or C<G>.
+
+The server doesn't commit what it downloads: it writes the files to the repository as objects
+which no branch refers to, and serves them for as long as it runs.  So this limits the disk
+space and bandwidth that clients can make each server process use.  When the limit is reached, a request for a file which would have to be downloaded gets C<503 Service
+Unavailable> (and a mirror whose package index is out of date keeps serving the old one) until
+the server is restarted.  Files already in the branches are served as usual.  The limit applies
+to each process, so a server with several worker processes may download that much in each.
+
+To keep files which were downloaded, add them to a branch with C<cpangit-add>.  The objects
+the server wrote are removed by C<git gc> once they are older than its prune time (two weeks
+by default; see C<gc.pruneExpire> in L<git-config(1)>).  The server never runs C<git gc>
+itself, because pruning immediately could remove objects that another command has written but
+not yet committed.
+
 =item --max-download-size=SIZE
 
 The largest file that will be downloaded from the upstream of a mirror.  The default is 100M,
@@ -135,6 +154,7 @@ my $git_dir= $ENV{GIT_DIR};
 my $base_path= '/';
 my %mount_options;
 my $max_download_size= 100 << 20;
+my $max_cache_size= 10 << 30;
 {
    local $Getopt::Long::config= Getopt::Long::ConfigDefaults();
    Getopt::Long::Configure(qw( no_permute pass_through no_auto_abbrev ));
@@ -151,6 +171,7 @@ my $max_download_size= 100 << 20;
       'allowed-upstreams:s' => sub { CPAN::InGit->update_allowed_upstreams($_[1]) },
       'tree-cache-limit=i' => \$mount_options{tree_cache_limit},
       'max-download-size=s' => sub { $max_download_size= CPAN::InGit::_parse_size($_[1]) },
+      'max-cache-size=s' => sub { $max_cache_size= CPAN::InGit::_parse_size($_[1]) },
       'max-files=i'      => \$CPAN::InGit::MutableTree::archive_limits{max_files},
       'max-total-size=s' => sub { $CPAN::InGit::MutableTree::archive_limits{max_total_size}= CPAN::InGit::_parse_size($_[1]) },
       'max-file-size=s'  => sub { $CPAN::InGit::MutableTree::archive_limits{max_file_size}= CPAN::InGit::_parse_size($_[1]) },
@@ -170,6 +191,7 @@ die "No such GIT_DIR directory: '$git_dir'\n"
 my $git_repo= Git::Raw::Repository->discover($git_dir // '.');
 my $cpan_repo= CPAN::InGit->new(git_repo => $git_repo);
 $cpan_repo->useragent->max_response_size($max_download_size);
+$cpan_repo->download_limit($max_cache_size);
 
 # If user wants a single tree, resolve the name
 if (defined $mount_options{archive_tree}) {

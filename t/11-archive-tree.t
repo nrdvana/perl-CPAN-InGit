@@ -5,6 +5,7 @@ use File::Temp;
 use CPAN::InGit;
 use CPAN::InGit::ArchiveTree;
 use Git::Raw;
+use Scalar::Util ();
 use v5.36;
 
 #subtest version_checks => sub {
@@ -314,6 +315,34 @@ subtest allowed_upstreams => sub {
    $mirror->fetch_upstream_file('authors/id/A/AB/ABC/Foo-1.0.tar.gz', undef_if_404 => 1);
    is( \@requested, [ map "https://$_.invalid/cpan/authors/id/A/AB/ABC/Foo-1.0.tar.gz", qw( upstream backup ) ],
       'allowed backup is tried' );
+
+   # The download limit counts what was downloaded, and refuses further downloads once reached
+   local *MockTx::is_success= sub ($self) { $self->{url} !~ /missing/ };
+   local *MockTx::code= sub ($self) { $self->{url} =~ /missing/? 404 : 200 };
+   local *MockTx::body= sub ($self) { 'x' x 100 };
+   $repo->downloaded_bytes(0);
+   $repo->download_limit(150);
+   @requested= ();
+   is( $mirror->fetch_upstream_file('authors/id/A/AB/ABC/missing.tar.gz', undef_if_404 => 1), undef, 'not found' );
+   ok( $mirror->fetch_upstream_file("authors/id/A/AB/ABC/$_", undef_if_404 => 1), "download $_" ) for qw( One-1.0.tar.gz Two-1.0.tar.gz );
+   is( $repo->downloaded_bytes, 200, 'counted what was downloaded, past the limit by the last file' );
+   my $err= dies { $mirror->fetch_upstream_file('authors/id/A/AB/ABC/Three-1.0.tar.gz', undef_if_404 => 1) };
+   isa_ok( $err, 'CPAN::InGit::DownloadLimit' );
+   is( "$err", "Not downloading authors/id/A/AB/ABC/Three-1.0.tar.gz: this process has reached its download limit of 150 bytes\n",
+      'message' );
+   is( [ map m{([^/]+)\z}, @requested ], [ qw( missing.tar.gz missing.tar.gz One-1.0.tar.gz Two-1.0.tar.gz ) ],
+      'no request after reaching the limit' );
+   $repo->download_limit(0);
+   ok( $mirror->fetch_upstream_file('authors/id/A/AB/ABC/Three-1.0.tar.gz'), '0 means no limit' );
+
+   # A fetched file is folded into the tree, so that its blob (and content) isn't held in memory
+   my $blob= $mirror->add_upstream_author_file('A/AB/ABC/Four-1.0.tar.gz');
+   Scalar::Util::weaken(my $weak= $blob);
+   undef $blob;
+   is( $weak, undef, 'the blob of a fetched file is released' );
+   is( $mirror->_changes, {}, 'no pending changes' );
+   is( $mirror->get_path('authors/id/A/AB/ABC/Four-1.0.tar.gz')->[0]->content, 'x' x 100, 'file is in the tree' );
+   ok( $mirror->has_changes, 'and can be committed' );
 };
 
 done_testing;
