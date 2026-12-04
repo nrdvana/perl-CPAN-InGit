@@ -120,7 +120,9 @@ The list of distributions is not written unless you also give C<--format>.
 =item --assert-no-cve
 
 Exit with status 1 if any distribution of the branch is affected by an advisory.  Advisories
-which only affect the newer distribution do not count.  The list of distributions is not
+which only affect the newer distribution do not count.  A distribution whose version can't be
+compared with its advisories (like C<Example-1.02-RC1>) counts as affected by all of them, as
+does an advisory whose range of affected versions can't be understood.  The list of distributions is not
 written unless you also give C<--format>.
 
 =item --cve-file=PATH
