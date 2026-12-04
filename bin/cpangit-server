@@ -29,11 +29,6 @@ preferring branches over tags and commit IDs at each boundary. Explicit paths
 C</~branch/feature~demo/>, C</~tag/feature~demo/>, and C</~commit/SHA1/>
 select one namespace unambiguously. Slashes in ref names are encoded as C<~>.
 
-Note that clients have the ability to request files from within distributions, causing it to
-unpack the archives into cache.  Do not run this facing un-trusted networks if you are also
-mirroring an external URL; an attacker could trigger downloads of unlimited upstream packages
-and use unlimited disk space.
-
 =head1 OPTIONS
 
 =over
@@ -60,6 +55,17 @@ For example, C<< /TAG/... >> and C<< /SHA-1/... >> return 404 when this option i
 
 Show links to available local CPAN archive branches on the repository's index page.
 Disabled by default.  This has no effect when serving a single tree with C<--tree>.
+
+=item --browse-dists
+
+Allow browsing the files of each distribution, and comparing two distributions, through URLs
+beneath the archive file name.  Disabled by default.  The first such request for a
+distribution unpacks it into the dist cache repository, which uses disk space and CPU time at
+the request of any client, within the limits below.
+(see L<CPAN::InGit::Server/Distribution Contents>)
+
+Do not use this when facing un-trusted networks if you are also mirroring an external URL; an
+attacker could trigger downloads of unlimited upstream packages and use unlimited disk space.
 
 =item --max-download-size=SIZE
 
@@ -97,6 +103,7 @@ my $max_download_size= 100 << 20;
       'tree|t=s'         => \$mount_options{archive_tree},
       'branch-head-only' => \$mount_options{branch_head_only},
       'index-branches'   => \$mount_options{index_branches},
+      'browse-dists'     => \$mount_options{browse_dists},
       'max-download-size=s' => sub { $max_download_size= CPAN::InGit::_parse_size($_[1]) },
       'max-files=i'      => \$CPAN::InGit::MutableTree::archive_limits{max_files},
       'max-total-size=s' => sub { $CPAN::InGit::MutableTree::archive_limits{max_total_size}= CPAN::InGit::_parse_size($_[1]) },

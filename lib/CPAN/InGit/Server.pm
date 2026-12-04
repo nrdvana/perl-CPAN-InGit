@@ -78,6 +78,13 @@ tree that ever existed.
 If true, list the available local CPAN archive branches on the repository index.
 Disabled by default; only applies when serving multiple trees.
 
+=attribute browse_dists
+
+If true, serve the L</Distribution Contents> routes, which browse the files of a distribution
+and compare two distributions, and link to them from the index.  Disabled by default, because
+the first request for each distribution unpacks it into L<CPAN::InGit/dist_cache_repo>, which
+lets any client spend the server's disk space and CPU time.
+
 =attribute module_index_max_rows
 
 Set this to the maximum number of rows to return from the JSON endpoint that searches modules,
@@ -148,6 +155,7 @@ sub tree_cache($c) {
 
 sub branch_head_only($c) { $c->stash('branch_head_only') }
 sub index_branches($c) { $c->stash('index_branches') }
+sub browse_dists($c) { $c->stash('browse_dists') }
 sub module_index_max_rows($c) { $c->stash('module_index_max_rows') // 5000 }
 
 sub _share_dir {
@@ -193,6 +201,7 @@ Summary:
 
 =head2 Distribution Contents
 
+These routes exist only when the C<browse_dists> option of L</mount> is enabled.
 A path that continues beyond the file name of a distribution archive refers to the contents
 of that distribution.  The files of the distribution are found directly beneath the archive
 name (the customary wrapper directory of the archive is not part of the path) and names
@@ -219,6 +228,7 @@ L</serve_dist_diff> for the parameters of C<~diff>.
   #   tree_cache => $branch_cache,
   #   index_branches => 1, # optionally list local CPAN archive branches
   #   branch_head_only => 1, # only serve actual branch HEADs
+  #   browse_dists => 1,     # browse and compare the contents of distributions
 
 This class method sets up the routes for serving the mirror under a provided route.
 C<$route> is the route under which you want to serve the 'PAN.
@@ -239,8 +249,12 @@ as:
 The route's root serves a repository index; C<index_branches> enables
 branch links on that page and defaults to false.
 
-Browsing and comparing the contents of distributions unpacks each archive once
-into L<CPAN::InGit/dist_cache_repo>.
+C<browse_dists> enables the L</Distribution Contents> routes, and defaults to false.
+Without it, a path beyond the file name of a distribution archive is not found, and the
+index links each distribution to its archive file.  Browsing and comparing the contents of
+distributions unpacks each archive once into L<CPAN::InGit/dist_cache_repo>, which uses disk
+space and CPU time at the request of any client (within the limits of
+L<CPAN::InGit::MutableTree/import_from_archive>).
 
 Files in C<share/public> are served verbatim under C<~static/> within the mount,
 using Mojo's static file handler.
@@ -267,7 +281,7 @@ sub mount($class, $base_route, $cpan_repo, %options) {
    # The route_ns is added as a stash attribute and used by actions when generating URLs.
    my $route_ns= 'cpan_ingit_'.++$base_route->root->{_cpan_ingit_mount_count};
    # Create or open the cache of unpacked distributions before workers fork
-   $cpan_repo->dist_cache_repo;
+   $cpan_repo->dist_cache_repo if $options{browse_dists};
    my $configured_route= $base_route->to(
       namespace => '',
       controller => $class,
@@ -381,7 +395,8 @@ and the first 5000 matching modules.  When import sources are configured, show
 the newest version of each module in their committed package indexes, and where a
 source has a newer distribution for the module (as decided by
 L<CPAN::InGit::ArchiveTree/find_upgrades>, the same rule C<cpangit-audit> uses) link
-the version to a L<comparison|/serve_dist_diff> of the two distributions.
+the version to a L<comparison|/serve_dist_diff> of the two distributions (when
+C<browse_dists> is enabled).
 In single-tree mounts, source branches
 with a canonical web URL link to that URL.
 
@@ -393,7 +408,7 @@ C<after> and C<before> are exclusive module-name boundaries; supply at most one.
 Rows are sorted by module name, with at most 500 returned per request.
 
 The response contains C<modules> (objects with C<name>, C<version>, C<path>, and
-C<text>, plus C<source_version> and C<review_url> where applicable),
+C<text>, plus C<source_version>, and C<review_url> when C<browse_dists> is enabled),
 the applied C<filter>, the Git C<tree> ID, and C<next_after> and
 C<previous_before> cursors (null at either end).  C<complete> is true only when
 this response includes every row matching the filter, including rows outside
@@ -457,7 +472,9 @@ sub _with_source_versions($c, $rows, $sources, $authors_url) {
    my $atree= $c->archive_tree;
    my @snapshots= map +{ name => $_->{name}, by_module => $_->{index}{by_module} }, grep $_->{index}, @$sources;
    my %seen;
-   my $upgrades= $atree->find_upgrades(sources => \@snapshots, dists => [ grep !$seen{$_}++, map $_->{path}, @$rows ]);
+   # Review links lead to the comparison, which only exists when browsing distributions
+   my $upgrades= !$c->browse_dists? []
+      : $atree->find_upgrades(sources => \@snapshots, dists => [ grep !$seen{$_}++, map $_->{path}, @$rows ]);
    my %review;  # { $author_path }{ $module } => upgrade
    for my $dist (@$upgrades) {
       for my $up (@{ $dist->{upgrades} }) {
@@ -545,6 +562,7 @@ sub serve_index($c) {
       commit_id => $commit? substr($commit->id, 0, 8) : undef,
       commit_url => ($web_url // '') =~ m{\A(https?://.*)\z}is? $1 : undef,
       show_source_versions => !!@{ $atree->default_import_sources // [] },
+      browse_dists => !!$c->browse_dists,
       commit_date => $commit? _date_view($commit->time) : undef,
       tree_label => $atree->name,
       json_url => $c->url_for("$route_ns.modules")->path->trailing_slash(1),
@@ -844,8 +862,9 @@ sub serve_package_details($c) {
 Serve all files under C<< authors/id/... >>.  (All files in that path of the git branch are considered public)
 This performs automatic creation of .tar.gz files if a directory and matching .meta file exist,
 allowing distributions to be unpacked within the git repo, but served as .tar.gz files.
-A trailing slash after an archive filename browses its contents, and a path after the slash
-is handled by L</serve_dist_member>.
+When C<browse_dists> is enabled, a trailing slash after an archive filename browses its
+contents, and a path after the slash is handled by L</serve_dist_member>.  Otherwise those
+paths are not found.
 
 =cut
 
@@ -859,7 +878,8 @@ sub serve_author_file($c) {
    my $dist_path= $author_path;
    $dist_path .= '/' if $c->req->url->path->trailing_slash && $dist_path !~ m{/\z};
    if (my @dist= _split_dist_member_path($dist_path)) {
-      return $c->serve_dist_member(@dist);
+      return $c->browse_dists? $c->serve_dist_member(@dist)
+         : $c->render(status => 404, text => 'Browsing distributions is not enabled');
    }
    my $path= "authors/id/$author_path";
    my ($basename)= ($path =~ m,([^/]+)\z,);

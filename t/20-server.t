@@ -148,7 +148,13 @@ subtest all_branches => sub {
       ->text_is('#index-updated', '2025 Nov 19')
       ->attr_is('#index-updated', title => '2025-11-19 23:29:01')
       ->element_count_is('#module-rows tr', 9)
-      ->element_exists('a[href="/~branch/test/authors/id/M/MS/MSCHWERN/AAAAAAAAA-1.01.tar.gz/"]');
+      ->attr_is('main', 'data-browse-dists', 'false')
+      ->element_exists('a[href="/~branch/test/authors/id/M/MS/MSCHWERN/AAAAAAAAA-1.01.tar.gz"]');
+   # Browsing distributions is not enabled by default
+   for my $view ('', 'META.yml', '~changes', '~meta', '~diff?to=M/MS/MSCHWERN/AAAAAAAAA-1.01.tar.gz') {
+      $t->get_ok("/test/authors/id/M/MS/MSCHWERN/AAAAAAAAA-1.01.tar.gz/$view")->status_is(404)
+         ->content_is('Browsing distributions is not enabled');
+   }
    $t->get_ok('/test/modules/')->status_is(200)->json_is('/complete', JSON::PP::true)
       ->json_is('/next_after', undef)->json_is('/previous_before', undef);
    for my $filter ('a1Z', 'cEeJaY', '0.04', '[.*', 'not-present') {
@@ -257,8 +263,17 @@ END
    $pinned->commit('Pinned branch', create_branch => 'pinned');
 
    my $t= Test::Mojo->new('Mojolicious');
-   CPAN::InGit::Server->mount($t->app->routes->any('/pan'), $cpan_repo, app => $t->app, module_index_max_rows => 3);
-   $t->get_ok('/pan/pinned/')->status_is(200)->text_is('thead th:nth-child(3)', 'Src. Ver.')
+   my $plain= Test::Mojo->new('Mojolicious');
+   CPAN::InGit::Server->mount($plain->app->routes->any('/pan'), $cpan_repo, app => $plain->app);
+   $plain->get_ok('/pan/pinned/')->status_is(200)
+      ->text_like('tbody tr:nth-child(1) .source-version', qr/\A\s*2\.00\s*\z/)
+      ->element_count_is('.source-version a', 0);
+   $plain->get_ok('/pan/pinned/modules/')->status_is(200)->json_is('/modules/0/source_version', '2.00');
+   ok( !grep(exists $_->{review_url}, $plain->tx->res->json->{modules}->@*), 'no review links without browse_dists' );
+
+   CPAN::InGit::Server->mount($t->app->routes->any('/pan'), $cpan_repo, app => $t->app,
+      module_index_max_rows => 3, browse_dists => 1);
+   $t->get_ok('/pan/pinned/')->attr_is('main', 'data-browse-dists', 'true')->status_is(200)->text_is('thead th:nth-child(3)', 'Src. Ver.')
       ->text_is('a.source-branch[href="/pan/~branch/source~newer/"] .source-name b', 'source/newer')
       ->element_exists('a.source-branch[href="/pan/~branch/source~older/"]')
       ->attr_is('a.source-branch[href="/pan/~branch/source~newer/"] .source-index-updated', title => '2025-11-20 11:00:00')
@@ -389,7 +404,7 @@ END
 
    my $fixed= Test::Mojo->new('Mojolicious');
    CPAN::InGit::Server->mount($fixed->app->routes->any('/mirror'), $cpan_repo,
-      archive_tree => $cpan_repo->get_archive_tree('pinned'));
+      archive_tree => $cpan_repo->get_archive_tree('pinned'), browse_dists => 1);
    $fixed->get_ok('/mirror/')->status_is(200)
       ->element_exists('a.source-branch[href="https://example.test/source/"]');
    $fixed->get_ok($fixed->tx->res->dom->at('.source-version a')->attr('href'))->status_is(200)
@@ -713,7 +728,7 @@ subtest mounted_urls => sub {
                   is( \@scripts, ["$root/~static/cpan_cves.js", "$root/~static/archive_tree_index.js"],
                      'asset URLs include application and CPAN route prefixes exactly once' );
                   my $json= $t->tx->res->dom->at('main')->attr('data-json-url');
-                  my $download= $t->tx->res->dom->at('#module-rows a[href$="A1z-Html-0.04.tar.gz/"]')->attr('href') =~ s,/\z,,r;
+                  my $download= $t->tx->res->dom->at('#module-rows a[href$="A1z-Html-0.04.tar.gz"]')->attr('href');
                   for my $script (@scripts) {
                      $t->get_ok($script)->status_is(200)->content_type_like(qr/javascript/);
                   }
@@ -770,7 +785,7 @@ subtest mounted_urls => sub {
          is( $dom->at('main')->attr('data-json-url'), "$tree_url/modules/", 'JSON URL retains SCRIPT_NAME' );
          my $json= JSON::PP::decode_json($get->($dom->at('main')->attr('data-json-url').'?filter=A1z-Html-0.04.tar.gz'));
          is( $json->{modules}[0]{name}, 'A1z::Html', 'generated JSON URL serves filtered modules' );
-         my $download= $dom->at('#module-rows a[href$="A1z-Html-0.04.tar.gz/"]')->attr('href') =~ s,/\z,,r;
+         my $download= $dom->at('#module-rows a[href$="A1z-Html-0.04.tar.gz"]')->attr('href');
          is( $get->($download), 'Mock distribution', 'generated download URL works through PSGI' );
       };
    }
@@ -786,6 +801,7 @@ subtest mounted_urls => sub {
       $t->get_ok("$base/~static/archive_tree_index.js")->status_is(200);
    }
    $t->get_ok('/~static/archive_tree_index.js')->status_is(404);
+   ok( !-e $repo->dist_cache_path, 'no dist cache is created without browse_dists' );
 
    # Multiple dynamic mounts install independent rewrite hooks and named routes.
    my $dynamic= Test::Mojo->new('Mojolicious');
