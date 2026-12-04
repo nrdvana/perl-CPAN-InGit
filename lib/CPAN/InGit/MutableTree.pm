@@ -926,8 +926,8 @@ sub commit($self, $message, %opts) {
       $local->upstream($branch);
       $self->branch($branch= $local);
    } elsif ($branch) {
-      # Update the branch
-      $branch->target($commit);
+      # Update the branch.  This returns a new Reference, and the old one is stale.
+      $self->branch($branch= $branch->target($commit));
    }
    $repo->head($branch) if $branch && $update_head;
    # persist the index state to disk, which clears the staged changes and brings the index
