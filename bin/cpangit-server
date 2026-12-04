@@ -7,6 +7,7 @@ use FindBin;
 BEGIN { push @INC, "$FindBin::RealBin/../lib" if -f "$FindBin::RealBin/../dist.ini" }
 use Mojolicious::Lite;
 use CPAN::InGit::Server;
+use CPAN::InGit::TerminalEscape;
 use Getopt::Long;
 use Pod::Usage;
 use Log::Any::Adapter;
@@ -137,6 +138,8 @@ my $max_download_size= 100 << 20;
 @ARGV= qw( daemon -m production )
    unless @ARGV;
 
+# Log messages include paths requested by clients
+CPAN::InGit::TerminalEscape->apply(\*STDOUT, \*STDERR);
 Log::Any::Adapter->set( MojoLog => logger => app->log );
 
 die "No such GIT_DIR directory: '$git_dir'\n"

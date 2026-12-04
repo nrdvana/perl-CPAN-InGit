@@ -7,6 +7,7 @@ use v5.36;
 use FindBin;
 BEGIN { push @INC, "$FindBin::RealBin/../lib" if -f "$FindBin::RealBin/../dist.ini" }
 use CPAN::InGit;
+use CPAN::InGit::TerminalEscape;
 use CPAN::InGit::DistTree;
 use Getopt::Long;
 use Pod::Usage;
@@ -206,6 +207,8 @@ $use_cve || !($assert_no_cve || $cve_only) or pod2usage("--no-cve conflicts with
 $fetch || !$refresh or pod2usage("--no-fetch conflicts with --refresh");
 !($cve_only && $outdated_only) or pod2usage("--cve-only conflicts with --outdated-only");
 
+# Names and contents from distributions could contain terminal control sequences
+CPAN::InGit::TerminalEscape->apply(\*STDOUT, \*STDERR);
 Log::Any::Adapter->set('Stderr', log_level => $log_level);
 
 sub age($epoch) {
@@ -286,7 +289,6 @@ my $ok= eval {
    @dists= grep @{ $_->{advisories} }, @dists if $cve_only;
    @dists= grep @{ $_->{upgrades} }, @dists if $outdated_only;
 
-   binmode STDOUT, ':raw';
    if ($format eq 'none') {
    }
    elsif ($format eq 'json') {
