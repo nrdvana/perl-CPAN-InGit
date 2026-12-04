@@ -205,4 +205,30 @@ subtest import_modules => sub {
    );
 };
 
+subtest unsafe_author_paths => sub {
+   my $repodir= File::Temp->newdir(CLEANUP => $ENV{TEST_CPAN_MIRROR_INGIT_CLEANUP} // 1);
+   my $cpan_repo= CPAN::InGit->new(repo => Git::Raw::Repository->init($repodir, 1));
+   # A mirror whose upstream refuses connections, so any request it makes is an error
+   my $mtree= CPAN::InGit::MutableTree->new(parent => $cpan_repo);
+   $mtree->set_path('cpan_ingit.json', \'{"upstream_url":"http://127.0.0.1:1/","autofetch":1,"package_details_max_age":1e9}');
+   $mtree->set_path('modules/02packages.details.txt', \$package_details_txt);
+   $mtree->commit('Unreachable mirror', create_branch => 'mirror');
+   my $mirror= $cpan_repo->get_archive_tree('mirror');
+   isa_ok( $mirror, 'CPAN::InGit::MirrorTree' );
+
+   like( dies { $mirror->fetch_upstream_file('authors/id/../../x') }, qr/Unsafe path/,
+      'fetch_upstream_file refuses before making a request' );
+   like( dies { $mirror->get_path('authors/id/A/../../../x') }, qr/Unsafe path/,
+      'autofetch refuses' );
+   like( dies { $mirror->get_distfile('../../x/Foo-1.0.tar.gz') }, qr/Unsafe path/,
+      'get_distfile refuses' );
+   like( dies { $mirror->index_distribution('../../Foo-1.0.tar.gz', { Foo => '1.0' }) },
+      qr/Invalid author path/, 'index_distribution refuses ..' );
+   like( dies { $mirror->index_distribution("A/AB/ABC/Foo 1.0.tar.gz", { Foo => '1.0' }) },
+      qr/Invalid author path/, 'index_distribution refuses whitespace' );
+   my $local= $cpan_repo->create_archive_tree('local');
+   like( dies { $local->import_dist($mirror, '../../.git/config') }, qr/Unsafe path/,
+      'import_dist refuses' );
+};
+
 done_testing;

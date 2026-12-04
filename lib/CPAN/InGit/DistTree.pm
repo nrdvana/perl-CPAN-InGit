@@ -172,8 +172,8 @@ sub _dist_wrapper(@paths) {
 
 sub _check_archive_path($path, $filename) {
    croak "Unsafe archive path '$path' in $filename"
-      if $path =~ m{[\\:\x00-\x1f\x7f]}
-      || grep { $_ eq '' || /\A(?:\.|\.\.|\.git[ .]*|git~1[ .]*)\z/i } split m{/}, $path, -1;
+      if CPAN::InGit::MutableTree::_is_unsafe_path($path)
+      || grep $_ eq '', split m{/}, $path, -1;
 }
 
 sub _add_archive_entry($files, $path, $content, $mode, $filename) {

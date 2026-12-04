@@ -160,11 +160,15 @@ sub get_dist($self, $author_path, %options) {
   # %options:
   #   undef_if_404 - boolean, return undef instead of croaking on a 404 error
 
+Dies without making a request if C<$path> has an unsafe component such as C<..> or C<.git>.
+
 =cut
 
 sub fetch_upstream_file($self, $path, %options) {
    croak "No upstream URL for this tree"
       unless defined $self->upstream_url;
+   # Every autofetch comes through here, and the result may be written to the tree at $path
+   CPAN::InGit::MutableTree::_check_path($path);
    my $url= $self->upstream_url . $path;
    my $tx= $self->parent->useragent->get($url);
    $log->debugf(" GET %s -> %s %s", $url, $tx->result->code, $tx->result->message);

@@ -276,6 +276,9 @@ its previous package list and write the updated index to the tree.
 =cut
 
 sub index_distribution($self, $author_path, $versions) {
+   # This becomes a row of 02packages.details.txt, which is whitespace-delimited
+   croak "Invalid author path '$author_path'"
+      if $author_path =~ /\s/ || CPAN::InGit::MutableTree::_is_unsafe_path($author_path);
    $self->_index_distribution($self->package_details, $author_path, $versions);
    $self->write_package_details;
 }
@@ -515,6 +518,8 @@ have one, it is written from the C<META.json> or C<META.yml> found inside the di
 =cut
 
 sub import_dist($self, $peer, $author_path, %options) {
+   # The author path may come from the peer's index; refuse it before fetching anything
+   CPAN::InGit::MutableTree::_check_path($author_path);
    my $dist_path= "authors/id/$author_path";
    my $distfile_ent= $peer->get_path($dist_path);
    if (!$distfile_ent && ($peer->dist_storage($author_path) // '') eq 'unpacked') {

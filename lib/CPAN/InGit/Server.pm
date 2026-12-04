@@ -30,6 +30,9 @@ use Log::Any '$log';
 use IO::Compress::Gzip qw( gzip $GzipError );
 use CPAN::InGit;
 use CPAN::InGit::DistTree;
+use CPAN::InGit::MutableTree;
+BEGIN { *_is_unsafe_path= *CPAN::InGit::MutableTree::_is_unsafe_path; }
+
 use File::ShareDir ();
 use Mojo::File 'path';
 use Mojo::Util 'url_escape';
@@ -599,10 +602,6 @@ sub _split_dist_member_path($path) {
    return;
 }
 
-sub _is_unsafe_path($path) {
-   return $path =~ m{[\\:\x00-\x1f\x7f]} || !!grep { $_ eq '.' || $_ eq '..' } split m{/}, $path;
-}
-
 # Returns (author, release_name) if the author path is a release which should exist on public CPAN
 sub _public_release($archive) {
    my ($author, $file)= $archive =~ m{\A[A-Z]/[A-Z]{2}/([A-Z][A-Z0-9]*)/([^/]+)\z}
@@ -855,6 +854,8 @@ sub serve_author_file($c) {
    my $author_path= $c->stash->{author_path};
    # cpanm adds extra '/' when the path name doesn't match the expected A/AU/AUTHOR format
    $author_path =~ s,//+,/,g;
+   # Paths are resolved within the Git tree, but a mirror can fetch a missing file from upstream
+   return $c->reply->not_found if _is_unsafe_path($author_path);
    my $dist_path= $author_path;
    $dist_path .= '/' if $c->req->url->path->trailing_slash && $dist_path !~ m{/\z};
    if (my @dist= _split_dist_member_path($dist_path)) {

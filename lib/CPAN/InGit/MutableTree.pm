@@ -105,6 +105,20 @@ are returned as a L<Git::Raw::Tree> with mode C<0040000>.  The empty path refers
 # with) the directory of the same name in ->tree.  Git forbids NUL in names so it can't collide.
 my $REPLACE= "\0replace";
 
+# True if a path has a component which is unsafe to write into a working directory or store in
+# Git: '.', '..', a name that the filesystem might treat as '.git' (any case, trailing dots or
+# spaces, or the 8.3 short name), or a backslash, colon or control character.  Empty components
+# (from repeated slashes) are left to the caller.  Names read from a Git tree don't need this
+# check, since Git already refused them when the tree was created.
+sub _is_unsafe_path($path) {
+   return $path =~ m{[\\:\x00-\x1f\x7f]}
+      || !!grep /\A(?:\.|\.\.|\.git[ .]*|git~1[ .]*)\z/i, split m{/+}, $path;
+}
+
+sub _check_path($path) {
+   croak "Unsafe path '$path'" if _is_unsafe_path($path);
+}
+
 sub get_path($self, $path) {
    $path =~ s{\A/+|/+\z}{}g;
    if (!length $path) {
@@ -192,7 +206,11 @@ sub list_dir($self, $path='') {
   $tree->set_path('path/within/repo', \%directory);
   $tree->set_path('path/within/repo', $git_tree);
 
-Add, replace, or remove the file or directory at a path within the tree.
+Add, replace, or remove the file or directory at a path within the tree.  This dies before
+anything is changed if C<$path>, or a name in a hashref of directory contents, has an unsafe
+component such as C<.>, C<..> or C<.git>.  With L</use_workdir> it also dies before changing
+anything if a directory above C<$path> in the working directory is a symlink, or if a symlink
+to be written is absolute or points outside the repository.
 
 File content can be a scalar-ref of bytes or a L<Git::Raw::Blob>.  The only option is C<mode>,
 which defaults to C<0100644>.  Use C<0100755> for executables and C<0120000> for a symlink
@@ -210,24 +228,39 @@ sub set_path($self, $path, $data, %opts) {
    # (which may or may not be connected to a branch)
    my $repo= $self->git_repo;
    $path =~ s{\A/+|/+\z}{}g;
-   my @path= split m{/+}, $path;
+   $path =~ s{/+}{/}g;
+   my @path= split m{/}, $path;
    my $basename= pop @path;
    defined $basename or croak "Can't set the root of the tree";
+   # Must happen before anything is written to the working directory
+   _check_path($path);
    my $is_dir= ref $data eq 'HASH' || (blessed($data) && $data->isa('Git::Raw::Tree'));
    my $mode= $is_dir? 0040000 : $opts{mode} // 0100644;
    # A directory is given as (or converted to) a flat list of  path => [ $content, $mode ]
+   # This checks the names in a hashref.  Names from a Git::Raw::Tree were validated by Git.
    my $files= $is_dir? _flatten_dir($data) : undef;
    if ($self->use_workdir) {
       my $index= $repo->index;
       my $workdir= $repo->workdir =~ s{/\z}{}r;
+      # Check everything before changing anything: symlinks written must stay in the
+      # repository, and nothing may be written or removed through a symlink.
+      if ($is_dir) {
+         _check_symlink_target("$path/$_", $files->{$_}[0])
+            for grep $files->{$_}[1] == 0120000, keys %$files;
+      } elsif (defined $data && $mode == 0120000) {
+         _check_symlink_target($path, $data);
+      }
+      _workdir_check_parents($workdir, $path);
       if (!defined $data || $is_dir) {
          # Remove a file of this name, or everything beneath a directory of this name
-         for (grep $_ eq $path || index($_, "$path/") == 0, map $_->path, $index->entries) {
+         my @remove= grep $_ eq $path || index($_, "$path/") == 0, map $_->path, $index->entries;
+         _workdir_check_parents($workdir, $_) for @remove;
+         for (@remove) {
             unlink "$workdir/$_";
             $index->remove($_);
          }
          # git doesn't track directories, so clean up any that are now empty
-         _rmdir_empty("$workdir/$path") if -d "$workdir/$path";
+         _rmdir_empty("$workdir/$path") if -d "$workdir/$path" && !-l "$workdir/$path";
       }
       if ($is_dir) {
          _workdir_add($index, $workdir, "$path/$_", $files->{$_}->@*)
@@ -286,7 +319,7 @@ sub _flatten_dir($data, $prefix='', $out={}) {
       my $val= $data->{$name};
       (my $rel= $prefix.$name) =~ s{/+}{/}g;
       croak "Invalid path '$rel' in directory"
-         if $rel =~ m{\A/|/\z} || grep { $_ eq '.' || $_ eq '..' } split m{/}, $rel;
+         if $rel =~ m{\A/|/\z} || _is_unsafe_path($rel);
       if (ref $val eq 'HASH' || (blessed($val) && $val->isa('Git::Raw::Tree'))) {
          _flatten_dir($val, "$rel/", $out);
       } else {
@@ -312,14 +345,52 @@ sub _explode_tree($change) {
    return { $REPLACE => 1, map +($_->name => [ $_->object, $_->file_mode ]), $change->[0]->entries };
 }
 
+# Die unless each directory above $path in the working directory is a real directory or is
+# missing, so that nothing gets written or removed through a symlink.
+sub _workdir_check_parents($workdir, $path) {
+   my @path= split m{/}, $path;
+   pop @path;
+   my $dir= $workdir;
+   for (@path) {
+      $dir .= '/'.$_;
+      lstat $dir or return; # missing, so nothing beneath it exists either
+      croak "Can't write '$path'; '$dir' is not a directory in the working directory"
+         unless -d _;
+   }
+}
+
+# Die if a symlink to be written at $path is absolute, or its target climbs out of the
+# repository or names something unsafe like .git.  The target is checked as text; links it
+# passes through don't matter because nothing is written through a symlink.
+sub _check_symlink_target($path, $content) {
+   my $target= blessed($content)? $content->content : $$content;
+   my $depth= () = $path =~ m{/}g; # number of directories containing the link
+   croak "Unsafe symlink '$path' -> '$target'"
+      if !length $target || $target =~ m{\A/|[\\:\x00]};
+   for (split m{/}, $target) {
+      next if $_ eq '' || $_ eq '.';
+      if ($_ eq '..') {
+         croak "Unsafe symlink '$path' -> '$target'" if --$depth < 0;
+      } else {
+         croak "Unsafe symlink '$path' -> '$target'" if _is_unsafe_path($_);
+         $depth++;
+      }
+   }
+}
+
 sub _workdir_add($index, $workdir, $path, $data, $mode) {
    my $fullpath= $workdir;
    my @path= split m{/}, $path;
    my $basename= pop @path;
-   # create missing directories
+   # create missing directories, but never follow a symlink
    for (@path) {
       $fullpath .= '/'.$_;
-      -d $fullpath or mkdir $fullpath or die "mkdir($fullpath): $!";
+      if (lstat $fullpath) {
+         croak "Can't write '$path'; '$fullpath' is not a directory in the working directory"
+            unless -d _;
+      } else {
+         mkdir $fullpath or die "mkdir($fullpath): $!";
+      }
    }
    $fullpath .= '/'.$basename;
    # a shame there's no way to add the blob directly...
@@ -368,6 +439,7 @@ sub check_new_paths($self, @paths) {
          $existing{$path} //= 0040000 while $path =~ s{/[^/]+\z}{};
       }
    }
+   _check_path($_) for @paths;
    for my $path (@paths) {
       my $prefix= '';
       my @parts= split '/', $path;

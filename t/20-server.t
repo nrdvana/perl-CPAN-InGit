@@ -532,6 +532,20 @@ subtest endpoint_names => sub {
    $root->get_ok('/~static/archive_tree_index.js')->status_is(200);
 };
 
+subtest unsafe_author_paths => sub {
+   my $dir= File::Temp->newdir;
+   my $repo= CPAN::InGit->new(repo => Git::Raw::Repository->init($dir, 1));
+   # A mirror whose upstream refuses connections, so a fetch would be a 500 instead of a 404
+   my $mtree= CPAN::InGit::MutableTree->new(parent => $repo);
+   $mtree->set_path('cpan_ingit.json', \'{"upstream_url":"http://127.0.0.1:1/","autofetch":1,"package_details_max_age":1e9}');
+   $mtree->set_path('modules/02packages.details.txt', \$package_details_txt);
+   $mtree->commit('Unreachable mirror', create_branch => 'mirror');
+   my $t= Test::Mojo->new('Mojolicious');
+   CPAN::InGit::Server->mount($t->app->routes->any('/'), $repo, app => $t->app);
+   $t->get_ok('/mirror/authors/id/A/%2e%2e/%2e%2e/%2e%2e/x')->status_is(404);
+   $t->get_ok('/mirror/authors/id/A/AB/.git/config')->status_is(404);
+};
+
 subtest branch_path_prefixes => sub {
    my $dir= File::Temp->newdir;
    my $repo= CPAN::InGit->new(repo => Git::Raw::Repository->init($dir, 1));

@@ -195,4 +195,84 @@ subtest directories => sub {
    }
 };
 
+subtest unsafe_paths => sub {
+   my $base= File::Temp->newdir(CLEANUP => $ENV{TEST_CPAN_MIRROR_INGIT_CLEANUP} // 1);
+   my $repodir= "$base/repo";
+   mkdir $repodir or die "mkdir($repodir): $!";
+   my $git_repo= Git::Raw::Repository->init($repodir, 0); # new repo with workdir
+   my $cpan_repo= CPAN::InGit->new(repo => $git_repo);
+   my $config= slurp("$repodir/.git/config");
+
+   my $mtree= CPAN::InGit::MutableTree->new(parent => $cpan_repo, use_workdir => 1);
+   for my $path ('authors/id/../../../escaped.txt', '.git/config', '.GIT./config', 'git~1/config',
+      'authors/./id/x.txt', 'a\\b', "a\nb"
+   ) {
+      like( dies { $mtree->set_path($path, \"bytes from somewhere else\n") }, qr/Unsafe path/,
+         'workdir: refuse '.escape_nonprintable($path) );
+   }
+   ok( !-e "$base/escaped.txt", 'workdir: nothing written outside the working tree' );
+   is( slurp("$repodir/.git/config"), $config, 'workdir: .git/config unchanged' );
+
+   $mtree->set_path('dir/old.txt', \"old\n");
+   like( dies { $mtree->set_path('dir', { 'a.txt' => \"new\n", 'b/.git/config' => \"planted\n" }) },
+      qr/Invalid path/, 'workdir: refuse a directory hashref containing a .git directory' );
+   ok( -e "$repodir/dir/old.txt" && !-e "$repodir/dir/a.txt" && !-e "$repodir/dir/b/.git/config",
+      'workdir: directory left as it was' );
+   ok( $mtree->set_path('/x//y/', \"y"), 'workdir: repeated slashes are collapsed' );
+   ok( -f "$repodir/x/y", 'workdir: collapsed path written' );
+   like( dies { $mtree->check_new_paths('authors/id/../x') }, qr/Unsafe path/, 'check_new_paths refuses ..' );
+
+   my $bare= CPAN::InGit::MutableTree->new(parent => $cpan_repo);
+   like( dies { $bare->set_path('a/../b', \"x") }, qr/Unsafe path/, 'bare: refuse ..' );
+   ok( !$bare->has_changes, 'bare: no pending change recorded' );
+};
+
+subtest workdir_symlinks => sub {
+   my $base= File::Temp->newdir(CLEANUP => $ENV{TEST_CPAN_MIRROR_INGIT_CLEANUP} // 1);
+   my ($repodir, $outside)= ("$base/repo", "$base/outside");
+   mkdir $_ or die "mkdir($_): $!" for $repodir, $outside, "$outside/empty";
+   my $git_repo= Git::Raw::Repository->init($repodir, 0); # new repo with workdir
+   my $cpan_repo= CPAN::InGit->new(repo => $git_repo);
+   my $mtree= CPAN::InGit::MutableTree->new(parent => $cpan_repo, use_workdir => 1);
+
+   # Symlink targets must stay within the repository
+   for ([ 'abs' => $outside ], [ 'up' => '../outside' ], [ 'd/up2' => '../../outside' ],
+        [ 'git' => '.git/config' ], [ 'd/git' => '../.git' ], [ 'empty' => '' ]
+   ) {
+      my ($path, $target)= @$_;
+      like( dies { $mtree->set_path($path, \$target, mode => 0120000) }, qr/Unsafe symlink/,
+         "refuse symlink $path -> '$target'" );
+      ok( !-l "$repodir/$path", "$path not written" );
+   }
+   like( dies { $mtree->set_path('d', { 'ok.txt' => \"ok\n", 'link' => [ \'../../outside', 0120000 ] }) },
+      qr/Unsafe symlink/, 'refuse a directory containing an unsafe symlink' );
+   ok( !-e "$repodir/d", 'nothing of the directory was written' );
+   ok( $mtree->set_path('d/sub/link', \'../../top.txt', mode => 0120000), 'symlink within the repo' );
+   is( readlink("$repodir/d/sub/link"), '../../top.txt', 'symlink written' );
+
+   # Nothing is written or removed through a symlink already in the working directory,
+   # whether or not it is tracked
+   symlink $outside, "$repodir/planted" or die "symlink: $!";
+   like( dies { $mtree->set_path('planted/f', \"x") }, qr/not a directory/, 'refuse write through untracked symlink' );
+   like( dies { $mtree->set_path('planted/sub/f', \"x") }, qr/not a directory/, 'refuse mkdir through untracked symlink' );
+   like( dies { $mtree->set_path('planted', { 'f' => \"x" }) }, qr/not a directory/,
+      'refuse to fill a directory through an untracked symlink' );
+   ok( !-e "$outside/f" && !-e "$outside/sub", 'nothing written outside' );
+   ok( $mtree->set_path('planted', undef), 'removing the symlink path succeeds' );
+   ok( -d "$outside/empty", 'empty directory outside was not removed' );
+
+   # A tracked symlink (as if it had been committed some other way) is no different
+   $git_repo->index->add_frombuffer('tracked', $outside, 0120000);
+   symlink $outside, "$repodir/tracked" or die "symlink: $!";
+   like( dies { $mtree->set_path('tracked/f', \"x") }, qr/not a directory/, 'refuse write through tracked symlink' );
+   ok( !-e "$outside/f", 'nothing written outside' );
+   ok( $mtree->set_path('tracked', { 'f' => \"inside\n" }), 'replace the tracked symlink with a directory' );
+   ok( !-l "$repodir/tracked" && -f "$repodir/tracked/f" && !-e "$outside/f", 'directory written in place of the link' );
+   ok( -d "$outside/empty", 'empty directory outside was not removed' );
+
+   # Bare trees store symlinks as data, with no restriction
+   my $bare= CPAN::InGit::MutableTree->new(parent => $cpan_repo);
+   ok( $bare->set_path('abs', \$outside, mode => 0120000), 'bare: absolute symlink is just a blob' );
+};
+
 done_testing;
