@@ -160,7 +160,10 @@ sub get_dist($self, $author_path, %options) {
   # %options:
   #   undef_if_404 - boolean, return undef instead of croaking on a 404 error
 
-Dies without making a request if C<$path> has an unsafe component such as C<..> or C<.git>.
+Dies without making a request if C<$path> has an unsafe component such as C<..> or C<.git>,
+or a character other than ASCII letters, digits, and C<< _ . + ~ @ , = - >> (which never need
+escaping in a URL, and are enough for every file name on CPAN).  With C<undef_if_404>, such a
+path returns C<undef> instead, as if it didn't exist upstream.
 
 =cut
 
@@ -169,6 +172,12 @@ sub fetch_upstream_file($self, $path, %options) {
       unless defined $self->upstream_url;
    # Every autofetch comes through here, and the result may be written to the tree at $path
    CPAN::InGit::MutableTree::_check_path($path);
+   # The path is appended to the upstream URL, so characters like '%', '?', '#' or ';' would
+   # let the requester choose a different URL than the file at $path.
+   unless ($path =~ m{\A[\w.+~@,=-]+(?:/[\w.+~@,=-]+)*\z}a) {
+      return undef if $options{undef_if_404};
+      croak "Can't fetch '$path' from upstream: unsupported characters in path";
+   }
    my $url= $self->upstream_url . $path;
    my $tx= $self->parent->useragent->get($url);
    $log->debugf(" GET %s -> %s %s", $url, $tx->result->code, $tx->result->message);
