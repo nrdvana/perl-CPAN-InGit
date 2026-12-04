@@ -134,7 +134,10 @@ sub get_dist($self, $author_path, %options) {
       or return undef;
    # Files on CPAN never change, so this can be cached by name
    my $repo= $self->parent;
-   my $key= 'path/'.sha1_hex($self->upstream_url."\0".$author_path);
+   # The bytes may come from the backup URL, so it is part of the key; otherwise a branch with
+   # the same upstream_url but a different upstream_backup_url could cache a different file for
+   # another branch to find.
+   my $key= 'path/'.sha1_hex(join "\0", $self->upstream_url, $self->upstream_backup_url // '', $author_path);
    my $tree= $repo->cached_dist_tree($key);
    unless ($tree) {
       # download before taking the cache lock

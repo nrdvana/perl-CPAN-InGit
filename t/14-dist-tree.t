@@ -341,6 +341,27 @@ subtest mirror_fetch => sub {
    is( \@fetched, [ "authors/id/$new_path", 'authors/id/A/AU/AUTHOR/Example-9.tar.gz' ], 'downloaded once' );
    is( $mirror->has_changes, F, 'nothing added to the mirror' );
    is( $mirror->dist_storage($new_path), undef, 'archive not stored in the mirror' );
+
+   # A branch with the same upstream_url but another upstream_backup_url (from which this stub
+   # serves different content) must not supply the cached tree of the first branch
+   my $other_archive= make_archive('Example-1.00/lib/Example.pm' => "package Example; # other\n1;\n");
+   local *CPAN::InGit::MirrorTree::fetch_upstream_file= sub ($tree, $path, %options) {
+      push @fetched, $tree->name;
+      return ($tree->upstream_backup_url // '') =~ /other/? \$other_archive : \$old_archive;
+   };
+   for (['other', 'http://other.invalid/'], ['same', undef]) {
+      my $t= $cpan_repo->create_archive_tree($_->[0], upstream_url => 'http://upstream.invalid');
+      $t->upstream_backup_url($_->[1]);
+      $t->write_config;
+      $t->commit('Set backup') if $t->has_changes;
+   }
+   @fetched= ();
+   like( $cpan_repo->get_archive_tree('other')->get_dist($old_path, fetch => 1)->get_path('lib/Example.pm')->[0]->content,
+      qr/# other/, 'other backup' );
+   unlike( $mirror->get_dist($old_path, fetch => 1)->get_path('lib/Example.pm')->[0]->content,
+      qr/# other/, 'is not used for the first mirror' );
+   ok( $cpan_repo->get_archive_tree('same')->get_dist($old_path, fetch => 1), 'same upstreams' );
+   is( \@fetched, [ 'other', 'mirror' ], 'share the cache' );
 };
 
 subtest cpangit_diff => sub {
