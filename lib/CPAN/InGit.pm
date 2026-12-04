@@ -366,7 +366,9 @@ sub _open_repo($thing) {
 
 =method get_archive_tree
 
-  $mirror= $cpan_repo->get_archive_tree($branch_or_tag_or_id);
+  $mirror= $cpan_repo->get_archive_tree($branch_or_tag_or_id, %options);
+  # %options:
+  #   use_workdir => 0,  # never use the working directory and index
 
 Return a L<ArchiveTree object|CPAN::InGit::ArchiveTree> for the given
 branch name, git tag, or commit hash. A Git::Raw::Reference, Git::Raw::Tag,
@@ -374,9 +376,13 @@ or Git::Raw::Commit object can also select a tree without resolving a name.
 This tree must look like an archive
 (having C<< /cpan_ingit.json >>) or it will return C<undef>.
 
+If the repository has a working directory and the tree is C<HEAD> or the branch it points to,
+the ArchiveTree reads from the index and writes changes to the working directory and index
+(see L<CPAN::InGit::MutableTree/use_workdir>), unless option C<use_workdir> is false.
+
 =cut
 
-sub get_archive_tree($self, $branch_or_tag_or_id) {
+sub get_archive_tree($self, $branch_or_tag_or_id, %options) {
    my ($tree, $origin)= $self->lookup_tree($branch_or_tag_or_id);
    return undef unless $tree;
 
@@ -384,7 +390,8 @@ sub get_archive_tree($self, $branch_or_tag_or_id) {
 
    # If HEAD requested or using the branch pointed to by HEAD, and if it has a work directory,
    # then apply any changes to the workdir.
-   my $use_workdir= !$self->git_repo->is_bare && (($branch && $branch->is_head) || $branch_or_tag_or_id eq 'HEAD');
+   my $use_workdir= ($options{use_workdir} // 1) && !$self->git_repo->is_bare
+      && (($branch && $branch->is_head) || $branch_or_tag_or_id eq 'HEAD');
 
    # Does it look like an ArchiveTree?
    my $config_blob;

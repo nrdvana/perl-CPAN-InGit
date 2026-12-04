@@ -561,6 +561,43 @@ subtest unsafe_author_paths => sub {
    $t->get_ok('/mirror/authors/id/A/AB/.git/config')->status_is(404);
 };
 
+subtest checked_out_branch => sub {
+   # The server never reads the index or writes the working directory of the checked-out branch
+   my $dir= File::Temp->newdir;
+   my $git_repo= Git::Raw::Repository->init($dir, 0);
+   my $repo= CPAN::InGit->new(repo => $git_repo);
+   my $mtree= CPAN::InGit::MutableTree->new(parent => $repo);
+   $mtree->set_path('cpan_ingit.json', \'{"upstream_url":"http://127.0.0.1:1/","autofetch":1,"package_details_max_age":1e9}');
+   $mtree->set_path('modules/02packages.details.txt', \$package_details_txt);
+   my $commit= $mtree->commit('Mirror', create_branch => 'main');
+   $git_repo->head($mtree->branch);
+   my $index= $git_repo->index;
+   $index->read_tree($commit->tree);
+   $index->write;
+   $git_repo->checkout($commit->tree, { checkout_strategy => { force => 1 } });
+   # Uncommitted work staged in the index
+   mkfile("$dir/modules/02packages.details.txt", "Staged secret\n");
+   $index->add('modules/02packages.details.txt');
+   $index->write;
+   ok( $repo->get_archive_tree('main')->use_workdir, 'the checked-out branch normally uses the workdir' );
+   ok( !$repo->get_archive_tree('main', use_workdir => 0)->use_workdir, 'unless use_workdir => 0' );
+
+   no warnings 'redefine';
+   local *CPAN::InGit::MirrorTree::fetch_upstream_file= sub { \'Fetched content' };
+   my $t= Test::Mojo->new('Mojolicious');
+   CPAN::InGit::Server->mount($t->app->routes->any('/'), $repo, app => $t->app);
+   $t->get_ok('/main/modules/02packages.details.txt')->status_is(200)->content_is($package_details_txt);
+   $t->get_ok('/main/authors/id/A/AB/ABC/Fetched-1.0.tar.gz')->status_is(200)->content_is('Fetched content');
+   ok( !-e "$dir/authors", 'nothing written to the working directory' );
+   my $reopened= Git::Raw::Repository->open("$dir");
+   ok( !$reopened->index->find('authors/id/A/AB/ABC/Fetched-1.0.tar.gz'), 'nothing staged in the index' );
+   is( $reopened->index->find('modules/02packages.details.txt')->blob->content, "Staged secret\n", 'staged work untouched' );
+
+   like( dies { CPAN::InGit::Server->mount(Mojolicious->new->routes->any('/'), $repo,
+         archive_tree => $repo->get_archive_tree('main')) },
+      qr/working directory/, 'a single-tree mount refuses a tree using the working directory' );
+};
+
 subtest branch_path_prefixes => sub {
    my $dir= File::Temp->newdir;
    my $repo= CPAN::InGit->new(repo => Git::Raw::Repository->init($dir, 1));

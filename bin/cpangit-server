@@ -135,7 +135,8 @@ $cpan_repo->useragent->max_response_size($max_download_size);
 # If user wants a single tree, resolve the name
 if (defined $mount_options{archive_tree}) {
    my $name= $mount_options{archive_tree};
-   my $atree= $cpan_repo->get_archive_tree($name)
+   # Anonymous clients must not see or change the working directory and index
+   my $atree= $cpan_repo->get_archive_tree($name, use_workdir => 0)
       or croak($cpan_repo->lookup_tree($name)
               ? "Tree '$name' does not look like an ArchiveTree"
               : "Unknown git tree '$name'");

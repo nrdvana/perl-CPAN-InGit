@@ -137,7 +137,8 @@ sub _archive_tree_for($c, $tree_name) {
       $atree= undef;
    }
    if (!$atree && $current_tree) {
-      $atree= $c->cpan_repo->get_archive_tree($object);
+      # Anonymous clients must not see or change the working directory and index
+      $atree= $c->cpan_repo->get_archive_tree($object, use_workdir => 0);
       if ($atree) {
          # reconstruct actual name for ArchiveTree->name attribute
          (my $name= $tree_name) =~ s{^~[^/]+/}{};
@@ -337,6 +338,9 @@ sub mount($class, $base_route, $cpan_repo, %options) {
    if ($atree) {
       croak "Not an ArchiveTree"
          unless blessed($atree) && $atree->can('get_path');
+      # A mirror's autofetch would write files chosen by clients into the working directory
+      croak "Can't serve an ArchiveTree which uses the working directory; use get_archive_tree(\$name, use_workdir => 0)"
+         if $atree->use_workdir;
    } else {
       $configured_route->get('/')->to(action => 'serve_repo_index');
       $app or croak 'Multi-tree mounts require the app => $app option';
