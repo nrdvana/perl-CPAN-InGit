@@ -858,6 +858,17 @@ subtest tree_cache => sub {
       tree_cache => $unlimited, tree_cache_limit => 0, serve_commits => 1);
    $u->get_ok("/~commit/$_/modules/")->status_is(200) for @ids;
    is( scalar keys %$unlimited, 4, 'tree_cache_limit 0 means no limit' );
+
+   # Serving only branches, the cache holds one tree per branch, so there's no limit by default
+   for my $n (1..21) {
+      $tree->set_path('modules/02packages.details.txt', \"Last-Updated: unknown\n\nExample $n.00 L/LO/LOCAL/Example-$n.00.tar.gz\n");
+      $tree->commit("Branch $n", create_branch => "b$n");
+   }
+   my $branches= {};
+   my $b= Test::Mojo->new('Mojolicious');
+   CPAN::InGit::Server->mount($b->app->routes->any('/'), $repo, app => $b->app, tree_cache => $branches);
+   $b->get_ok("/b$_/modules/")->status_is(200)->json_is('/modules/0/version', "$_.00") for 1..21;
+   is( scalar keys %$branches, 21, 'every branch stays cached' );
 };
 
 subtest mounted_urls => sub {

@@ -25,14 +25,22 @@ my $dir= File::Temp->newdir;
 my $repo= CPAN::InGit->new(repo => Git::Raw::Repository->init($dir, 1));
 $repo->create_archive_tree('main');
 
-for my $limit (undef, 5, 0) {
+# [ mount options, expected recent_limit (or undef for a plain hash) ]
+for (
+   [ [], undef ],                                         # branches only: no limit by default
+   [ [ serve_commits => 1 ], 20 ],                        # otherwise 20
+   [ [ serve_tags => 1, tree_cache_limit => 5 ], 5 ],
+   [ [ tree_cache_limit => 5 ], 5 ],
+   [ [ serve_commits => 1, tree_cache_limit => 0 ], undef ],
+) {
+   my ($opts, $limit)= @$_;
+   my $label= join(' ', @$opts) || 'defaults';
    @tied= ();
    my $t= Test::Mojo->new('Mojolicious');
-   ok( lives { CPAN::InGit::Server->mount($t->app->routes->any('/'), $repo, app => $t->app,
-         (tree_cache_limit => $limit)x!!defined $limit) },
-      'mount with tree_cache_limit '.($limit // 'default') ) or note $@;
-   is( \@tied, $limit // 1? [ { track_recent => 1, lookup_updates_recent => 1, recent_limit => $limit // 20 } ] : [],
-      $limit // 1? 'cache uses Tree::RB::XS with the limit' : 'no limit, so a plain hash' );
+   ok( lives { CPAN::InGit::Server->mount($t->app->routes->any('/'), $repo, app => $t->app, @$opts) },
+      "mount with $label" ) or note $@;
+   is( \@tied, defined $limit? [ { track_recent => 1, lookup_updates_recent => 1, recent_limit => $limit } ] : [],
+      defined $limit? "cache uses Tree::RB::XS with limit $limit" : 'no limit, so a plain hash' );
    $t->get_ok('/main/modules/')->status_is(200);
 }
 

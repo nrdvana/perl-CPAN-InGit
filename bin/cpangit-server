@@ -65,8 +65,8 @@ served.
 
 This has the same cost as C<--serve-tags>, but every commit in the history of the repository
 can be requested, so it is easy for a client to keep the cache full of trees nobody else uses,
-and make the server parse a package index on every request.  Prefer tags for publishing fixed
-versions of a branch.
+and make the server parse a package index on every request.  This should probably only be used
+on trusted networks.
 
 =item --branch-head-only
 
@@ -79,8 +79,10 @@ Disabled by default.  This has no effect when serving a single tree with C<--tre
 
 =item --tree-cache-limit=COUNT
 
-The number of Git trees to keep loaded in memory, each with its parsed package index.
-The default is 20, and C<0> means no limit.
+The number of Git trees to keep loaded in memory, each with its parsed package index (around
+15MB for a mirror of all of CPAN).  C<0> means no limit.  By default there is no limit when
+only branches are served, because the cache never holds more than one tree per branch.
+The default is 20 when C<--serve-tags> or C<--serve-commits> are used.
 (see L<CPAN::InGit::Server/tree_cache_limit>)
 
 =item --allowed-upstreams=URL1,URL2,...

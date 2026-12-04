@@ -70,9 +70,17 @@ Any hashref works; the time each tree was last used is recorded on the ArchiveTr
 =attribute tree_cache_limit
 
 The maximum number of trees to keep in L</tree_cache>.  When adding a tree would exceed it,
-the least recently used trees are removed.  The default is 20.  Each tree holds its parsed
-package index, which for a full CPAN mirror is around 15MB.  C<0> means no limit, which
-allows any client to fill the server's memory by requesting many different commits.
+the least recently used trees are removed.  C<0> means no limit.  Each tree holds its parsed
+package index, which for a full CPAN mirror is around 15MB.
+
+When only branches are served (the default), there is no limit by default: the cache holds at
+most one tree per branch (a branch's new tree replaces its old one), and a smaller limit would
+only let clients make the server reload trees by requesting more branches than fit.  Set a
+limit if you have many branches which are large mirrors.
+
+When L</serve_tags> or L</serve_commits> is enabled, the default is
+C<$CPAN::InGit::Server::tree_cache_limit>, which is 20, because otherwise any client could fill
+the server's memory by requesting many different trees.
 
 =attribute serve_tags
 
@@ -231,8 +239,14 @@ sub tree_cache($c) {
    }
 }
 
+# The default limit when serving tags or commits.  With only branches there is no limit.
 our $tree_cache_limit //= 20;
-sub tree_cache_limit($c) { $c->stash('tree_cache_limit') // $tree_cache_limit }
+sub _default_tree_cache_limit($class, $serve_tags, $serve_commits) {
+   $serve_tags || $serve_commits? $tree_cache_limit : 0
+}
+sub tree_cache_limit($c) {
+   $c->stash('tree_cache_limit') // $c->_default_tree_cache_limit($c->serve_tags, $c->serve_commits)
+}
 sub branch_head_only($c) { !$c->serve_tags && !$c->serve_commits }
 sub serve_tags($c) { $c->stash('serve_tags') }
 sub serve_commits($c) { $c->stash('serve_commits') }
@@ -313,7 +327,7 @@ L</serve_dist_diff> for the parameters of C<~diff>.
   # %options:
   #   archive_tree => $ArchiveTree_obj,
   #   tree_cache => $branch_cache,
-  #   tree_cache_limit => 20, # maximum number of trees to cache
+  #   tree_cache_limit => 20, # maximum number of trees to cache (default depends on serve_*)
   #   index_branches => 1, # optionally list local CPAN archive branches
   #   serve_tags => 1,       # also serve the trees of tags
   #   serve_commits => 1,    # also serve the tree of any commit
@@ -372,7 +386,8 @@ sub mount($class, $base_route, $cpan_repo, %options) {
    }
    my %serve= ( tag => !!$options{serve_tags}, commit => !!$options{serve_commits} );
    # Single-tree mounts also cache any configured import source branches.
-   $options{branch_cache} //= $class->_new_cache($options{tree_cache_limit} // $tree_cache_limit)
+   $options{tree_cache_limit} //= $class->_default_tree_cache_limit(@serve{qw( tag commit )});
+   $options{branch_cache} //= $class->_new_cache($options{tree_cache_limit})
       unless defined $options{tree_cache};
    # This function could be called multiple times to mount various repos at different paths,
    # so each instance needs a different route namespace.
