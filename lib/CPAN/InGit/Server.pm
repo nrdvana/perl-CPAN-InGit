@@ -128,7 +128,7 @@ lets any client spend the server's disk space and CPU time.
 =attribute module_index_max_rows
 
 Set this to the maximum number of rows to return from the JSON endpoint that searches modules,
-used by the per-tree index page.
+used by the per-tree index page.  The default is 5000.
 
 =cut
 
@@ -529,7 +529,8 @@ with a canonical web URL link to that URL.
 Serve C<modules/> as JSON.  C<filter> is a case-insensitive literal substring matched
 against the entire original 02packages row (module, version, and distribution path).
 C<after> and C<before> are exclusive module-name boundaries; supply at most one.
-Rows are sorted by module name, with at most 500 returned per request.
+Rows are sorted by module name, with at most L</module_index_max_rows> (default 5000) returned
+per request.
 
 The response contains C<modules> (objects with C<name>, C<version>, C<path>, and
 C<text>, plus C<source_version>, and C<review_url> when C<browse_dists> is enabled),
@@ -1012,7 +1013,7 @@ sub serve_author_file($c) {
    $c->log->debug("Path $path is ".($ent? ($ent->[0]->is_blob? 'blob ':'tree ').$ent->[0]->id : '<undef>'));
    if ($ent) {
       if ($ent->[0]->is_blob) {
-         $c->res->headers->content_disposition(qq{attachment; filename="$basename"});
+         $c->_attachment($basename);
          $c->render(data => $ent->[0]->content);
       } else {
          $c->_render_text(403, 'not a file');
@@ -1020,8 +1021,7 @@ sub serve_author_file($c) {
    }
    elsif (($c->archive_tree->dist_storage($author_path) // '') eq 'unpacked') {
       my $archive= $c->archive_tree->get_distfile($author_path);
-      $c->res->headers->content_type('application/gzip');
-      $c->res->headers->content_disposition(qq{attachment; filename="$basename"});
+      $c->_attachment($basename);
       $c->render(data => $$archive);
    }
    elsif ($path =~ /(.*?)\.gz\z/
@@ -1041,6 +1041,25 @@ Serve content after gzipping it and setting the content type to C<< application/
 
 =cut
 
+# Headers for downloading a file named $filename.  The name comes from the request, so it is
+# quoted safely: an ASCII fallback, plus the exact name in RFC 6266 form if it differs.  Nothing
+# is served with a type a browser would render.
+my %download_type= ( gz => 'application/gzip', tgz => 'application/gzip', zip => 'application/zip',
+   bz2 => 'application/x-bzip2', xz => 'application/x-xz' );
+sub _attachment($c, $filename) {
+   my $h= $c->res->headers;
+   my ($ext)= $filename =~ /\.([^.]+)\z/;
+   $h->content_type($download_type{lc($ext // '')} // 'application/octet-stream');
+   $h->header('X-Content-Type-Options' => 'nosniff');
+   (my $ascii= $filename) =~ s/[^\w.+~@,=-]/_/ag;
+   my $disposition= qq{attachment; filename="$ascii"};
+   if ($ascii ne $filename) {
+      utf8::encode(my $bytes= $filename);
+      $disposition .= "; filename*=UTF-8''".url_escape($bytes);
+   }
+   $h->content_disposition($disposition);
+}
+
 # Messages may contain parts of the request, so they must not be interpreted as HTML
 sub _render_text($c, $status, $text) {
    $c->res->headers->header('X-Content-Type-Options' => 'nosniff');
@@ -1051,9 +1070,11 @@ sub render_gzipped($c, $data, $filename='') {
    my $gzipped;
    gzip \$data => \$gzipped
      or return $c->reply->exception("gzip failed: $GzipError");
-   $c->res->headers->content_type('application/gzip');
-   $c->res->headers->content_disposition(qq{attachment; filename="$filename"})
-      if length $filename;
+   if (length $filename) {
+      $c->_attachment($filename);
+   } else {
+      $c->res->headers->content_type('application/gzip');
+   }
    return $c->render(data => $gzipped);
 }
 

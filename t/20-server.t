@@ -579,9 +579,27 @@ subtest unsafe_author_paths => sub {
    my $plain= CPAN::InGit::MutableTree->new(parent => $repo);
    $plain->set_path('cpan_ingit.json', \'{}');
    $plain->set_path('modules/02packages.details.txt', \$package_details_txt);
+   $plain->set_path('authors/id/A/AB/ABC/a"b; filename=x.html', \'<b>quoted</b>');
+   $plain->set_path("authors/id/A/AB/ABC/Caf\x{e9}-1.0.tar.gz", \'archive');
+   $plain->set_path('authors/id/A/AB/ABC/Plain-1.0.meta', \'{}');
    $plain->commit('Plain archive', create_branch => 'plain');
    my $browse= Test::Mojo->new('Mojolicious');
    CPAN::InGit::Server->mount($browse->app->routes->any('/'), $repo, app => $browse->app, browse_dists => 1);
+
+   # Downloads are attachments with safely quoted names, and never a type a browser renders
+   $browse->get_ok('/plain/authors/id/A/AB/ABC/a%22b%3B%20filename=x.html')->status_is(200)
+      ->header_is('Content-Disposition', q{attachment; filename="a_b__filename=x.html"; filename*=UTF-8''a%22b%3B%20filename%3Dx.html})
+      ->content_type_is('application/octet-stream')->header_is('X-Content-Type-Options', 'nosniff')
+      ->content_is('<b>quoted</b>');
+   $browse->get_ok('/plain/authors/id/A/AB/ABC/a%22b%3B%20filename=x.html.gz')->status_is(200)
+      ->header_is('Content-Disposition', q{attachment; filename="a_b__filename=x.html.gz"; filename*=UTF-8''a%22b%3B%20filename%3Dx.html.gz})
+      ->content_type_is('application/gzip');
+   $browse->get_ok('/plain/authors/id/A/AB/ABC/Caf%C3%A9-1.0.tar.gz')->status_is(200)
+      ->header_is('Content-Disposition', q{attachment; filename="Caf_-1.0.tar.gz"; filename*=UTF-8''Caf%C3%A9-1.0.tar.gz})
+      ->content_type_is('application/gzip');
+   $browse->get_ok('/plain/authors/id/A/AB/ABC/Plain-1.0.meta')->status_is(200)
+      ->header_is('Content-Disposition', 'attachment; filename="Plain-1.0.meta"')
+      ->content_type_is('application/octet-stream');
    $browse->get_ok('/plain/authors/id/%3Cb%3Emarkup%3C/b%3E/Foo-1.tar.gz/~diff?to=A/AB/ABC/Foo-2.tar.gz&as=x')
       ->status_is(404)->content_like(qr{<b>markup</b>})
       ->content_type_like(qr{^text/plain})->header_is('X-Content-Type-Options', 'nosniff');
