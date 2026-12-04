@@ -576,7 +576,7 @@ sub serve_module_list($c) {
 sub serve_index($c) {
    return undef unless $c->check_tree_exists;
    my $index= $c->_module_index($c->archive_tree)
-      or return $c->render(status => 404, text => 'No package index in this tree');
+      or return $c->_render_text(404, 'No package index in this tree');
    my $atree= $c->archive_tree;
    my ($commit, $is_branch)= $c->_tree_commit($atree, $c->tree_name? $c->_tree_object($c->cpan_repo, $c->tree_name) : undef);
    # The page of a branch links to the branch, and anything else links to its commit
@@ -748,7 +748,7 @@ sub serve_dist_member($c, $archive, $member) {
                                      : '/source'.(length($path)? "/$path" : ''));
       return $c->redirect_to($url) if $url;
    }
-   return $c->render(status => 404, text => 'No such path in distribution');
+   return $c->_render_text(404, 'No such path in distribution');
 }
 
 sub _render_dist_directory($c, $dist, $member, $source) {
@@ -824,7 +824,7 @@ distribution on metacpan.org when that is a public release, and otherwise return
 
 sub serve_dist_diff($c, $archive) {
    my $to= $c->param('to');
-   return $c->render(status => 400, text => "Parameter 'to' must be the author path of a distribution")
+   return $c->_render_text(400, "Parameter 'to' must be the author path of a distribution")
       unless defined $to && !_is_unsafe_path($to) && CPAN::InGit::DistTree->parse_filename($to);
    my ($source, $to_source)= map $c->param($_), qw( source to_source );
    return $c->reply->not_found
@@ -835,7 +835,7 @@ sub serve_dist_diff($c, $archive) {
       my $as= $c->param('as') // 'html';
       my $url= $as eq 'html'? _metacpan_url($to, '/changes') : undef;
       return $c->redirect_to($url) if $url;
-      return $c->render(status => 404, text => 'Distribution not available: '.($from_dist? $to : $archive));
+      return $c->_render_text(404, 'Distribution not available: '.($from_dist? $to : $archive));
    }
    my $want_patch= ($c->param('patch') // 1)? 1 : 0;
    my $report= $from_dist->compare($to_dist,
@@ -875,7 +875,7 @@ It returns true, or sets a 404 error and returns undef, and can be used as C<< -
 
 sub check_tree_exists($c) {
    unless ($c->archive_tree) {
-      $c->render(text => 'Git tree does not exist', status => 404);
+      $c->_render_text(404, 'Git tree does not exist');
       return undef;
    }
    return 1;
@@ -918,7 +918,7 @@ sub serve_author_file($c) {
    $dist_path .= '/' if $c->req->url->path->trailing_slash && $dist_path !~ m{/\z};
    if (my @dist= _split_dist_member_path($dist_path)) {
       return $c->browse_dists? $c->serve_dist_member(@dist)
-         : $c->render(status => 404, text => 'Browsing distributions is not enabled');
+         : $c->_render_text(404, 'Browsing distributions is not enabled');
    }
    my $path= "authors/id/$author_path";
    my ($basename)= ($path =~ m,([^/]+)\z,);
@@ -930,7 +930,7 @@ sub serve_author_file($c) {
          $c->res->headers->content_disposition(qq{attachment; filename="$basename"});
          $c->render(data => $ent->[0]->content);
       } else {
-         $c->render(status => 403, text => 'not a file');
+         $c->_render_text(403, 'not a file');
       }
    }
    elsif (($c->archive_tree->dist_storage($author_path) // '') eq 'unpacked') {
@@ -946,7 +946,7 @@ sub serve_author_file($c) {
       $c->render_gzipped($ent->[0]->content, $basename);
    }
    else {
-      $c->render(status => 404, text => 'No such path in branch');
+      $c->_render_text(404, 'No such path in branch');
    }
 }
 
@@ -955,6 +955,12 @@ sub serve_author_file($c) {
 Serve content after gzipping it and setting the content type to C<< application/gzip >>.
 
 =cut
+
+# Messages may contain parts of the request, so they must not be interpreted as HTML
+sub _render_text($c, $status, $text) {
+   $c->res->headers->header('X-Content-Type-Options' => 'nosniff');
+   $c->render(status => $status, text => $text, format => 'txt');
+}
 
 sub render_gzipped($c, $data, $filename='') {
    my $gzipped;

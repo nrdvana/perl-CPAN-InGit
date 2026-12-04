@@ -559,6 +559,28 @@ subtest unsafe_author_paths => sub {
    CPAN::InGit::Server->mount($t->app->routes->any('/'), $repo, app => $t->app);
    $t->get_ok('/mirror/authors/id/A/%2e%2e/%2e%2e/%2e%2e/x')->status_is(404);
    $t->get_ok('/mirror/authors/id/A/AB/.git/config')->status_is(404);
+   # Only plain file names are appended to the upstream URL
+   $t->get_ok('/mirror/authors/id/A/AB/ABC/Foo-1.0.tar.gz')->status_is(500, 'a plain name is fetched');
+   for my $path ('A/%252e%252e/%252e%252e/x', 'A/AB/ABC/x%3Fq=1', 'A/AB/ABC/x%23y', 'A/AB/ABC/x;y', 'A/AB/ABC/x%25', 'A/AB/ABC/x%20y') {
+      $t->get_ok("/mirror/authors/id/$path")->status_is(404)
+         ->content_type_like(qr{^text/plain})->header_is('X-Content-Type-Options', 'nosniff');
+   }
+   my $mirror= $repo->get_archive_tree('mirror');
+   like( dies { $mirror->fetch_upstream_file('authors/id/A/AB/ABC/x?y') }, qr/unsupported characters/,
+      'fetch_upstream_file refuses the path' );
+   is( $mirror->fetch_upstream_file('authors/id/A/AB/ABC/x?y', undef_if_404 => 1), undef,
+      'or reports it missing' );
+
+   # Error messages which repeat the request are not HTML
+   my $plain= CPAN::InGit::MutableTree->new(parent => $repo);
+   $plain->set_path('cpan_ingit.json', \'{}');
+   $plain->set_path('modules/02packages.details.txt', \$package_details_txt);
+   $plain->commit('Plain archive', create_branch => 'plain');
+   my $browse= Test::Mojo->new('Mojolicious');
+   CPAN::InGit::Server->mount($browse->app->routes->any('/'), $repo, app => $browse->app, browse_dists => 1);
+   $browse->get_ok('/plain/authors/id/%3Csvg%20onload=alert(1)%3E/Foo-1.tar.gz/~diff?to=A/AB/ABC/Foo-2.tar.gz&as=x')
+      ->status_is(404)->content_like(qr/<svg/)
+      ->content_type_like(qr{^text/plain})->header_is('X-Content-Type-Options', 'nosniff');
 };
 
 subtest checked_out_branch => sub {
