@@ -723,6 +723,23 @@ subtest branch_path_prefixes => sub {
    $t->get_ok('/pan/HEAD/modules/')->status_is(200)->json_is('/complete', JSON::PP::true);
    $t->get_ok('/pan/~branch/HEAD~modules/')->status_is(200)->text_is('h1', 'HEAD/modules');
    $t->get_ok('/pan/HEAD/not-a-resource/')->status_is(404);
+
+   # Friendly names are tried up to 16 components deep
+   my $deep16= join '/', map "p$_", 1..16;
+   my $deep17= join '/', map "q$_", 1..17;
+   $repo->git_repo->branch($_, $commit) for $deep16, $deep17;
+   $t->get_ok("/pan/$deep16/")->status_is(200)->text_is('h1', $deep16);
+   $t->get_ok("/pan/$deep17/")->status_is(404);
+   $t->get_ok("/pan/~branch/".($deep17 =~ tr{/}{~}r)."/")->status_is(200)->text_is('h1', $deep17,
+      'explicit name has no limit');
+   my $lookups= 0;
+   {
+      no warnings 'redefine';
+      my $orig= \&Git::Raw::Branch::lookup;
+      local *Git::Raw::Branch::lookup= sub { ++$lookups; goto $orig };
+      $t->get_ok('/pan/'.join('/', ('x') x 3000).'/')->status_is(404);
+   }
+   ok( $lookups <= 16, "a long path costs at most 16 lookups ($lookups)" );
 };
 
 subtest explicit_tree_names => sub {

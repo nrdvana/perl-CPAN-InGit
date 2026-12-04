@@ -379,7 +379,8 @@ kept in memory, because every client downloads it.
 The C<~branch>, C<~tag>, and C<~commit> prefixes are followed by a single path component that
 unambiguously represents a tree; branch and tag names containing '/' have that character
 replaced by '~'.  In the last form, path components are consumed from the URL in sequence until
-it matches a branch or tag or SHA1, which is convenient but can be ambiguous.  For example,
+it matches a branch or tag or SHA1 (trying at most 16 components), which is convenient but can
+be ambiguous.  For example,
 if a tag named C<issue> exists and a branch named C<issue/123> exists, a url for
 C<< issue/123/modules >> resolves to the path C<< 123/modules >> within tag "issue", and does
 not find the branch.  Most users won't have overlapping branches and tags, though, so these
@@ -447,6 +448,9 @@ sub mount($class, $base_route, $cpan_repo, %options) {
       ->to(action => 'serve_index')->name("$route_ns.index");
 }
 
+# The most '/'-separated components of a friendly branch or tag name
+our $max_friendly_name_parts //= 16;
+
 # Resolve friendly paths before Mojo computes its routing-cache key. Stop at
 # this app's routes even when the app is embedded in another application.
 sub _install_tree_rewrite($class, $app, $base_route, $repo, $serve) {
@@ -466,7 +470,9 @@ sub _install_tree_rewrite($class, $app, $base_route, $repo, $serve) {
       return if $remaining eq '' || $remaining eq '/' || $remaining =~ m{^/~};
       my $prefix= substr($original, 0, length($original)-length($remaining));
       my @parts;
-      while ($remaining =~ m{\G/([^/]+)}gc) {
+      # Each component tried costs Git lookups, so a URL with thousands of components would be
+      # expensive.  Names of branches and tags have far fewer.
+      while (@parts < $max_friendly_name_parts && $remaining =~ m{\G/([^/]+)}gc) {
          push @parts, $1;
          my $name= join '/', @parts;
          my $canonical;
