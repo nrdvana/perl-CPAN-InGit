@@ -62,6 +62,20 @@ my $repodir= File::Temp->newdir(CLEANUP => $ENV{TEST_CPAN_MIRROR_INGIT_CLEANUP} 
 my $git_repo= Git::Raw::Repository->init($repodir, 1);
 my $cpan_repo= CPAN::InGit->new(repo => $git_repo);
 
+subtest scan_skips_pod => sub {
+   my $archive= make_archive(
+      'Scan-1.0/lib/Scan.pm'   => "package Scan;\n=head1 X\n\npackage Scan::InPod;\n=cut\npackage Scan::After;\n1;\n",
+      'Scan-1.0/lib/Open.pm'   => "package Scan::Open;\n=head1 X\n\npackage Scan::Unterminated;\n",
+      # Formerly quadratic: each line beginning with '=' searched to the end for a '=cut' line
+      'Scan-1.0/lib/Slow.pm'   => "package Scan::Slow;\n".("=a\n" x 50_000)."x=cut\npackage Scan::InSlowPod;\n",
+   );
+   my $start= time;
+   my $dist= CPAN::InGit::DistTree->new_from_archive(parent => $cpan_repo, filename => 'A/AU/AUTHOR/Scan-1.0.tar.gz', data => \$archive);
+   is( [ sort keys %{ $dist->provides } ], [qw( Scan Scan::After Scan::Open Scan::Slow )],
+      'packages in POD are ignored, and POD without =cut extends to the end of the file' );
+   ok( time - $start < 10, 'scanning many lines that look like POD is fast' );
+};
+
 subtest new_from_archive => sub {
    my $dist= CPAN::InGit::DistTree->new_from_archive(parent => $cpan_repo, filename => $new_path, data => \$new_archive);
    is( $dist->name, 'Example-1.02', 'name' );

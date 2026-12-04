@@ -320,7 +320,9 @@ sub _scan_provides($self) {
    for (sort { $a->[0] cmp $b->[0] } @pm_files) {
       my ($path, $ent)= @$_;
       my $source= $ent->object->content;
-      $source =~ s/^=(?!cut\b)\w.*?^=cut[^\n]*//msg;
+      # POD without =cut extends to the end of the file.  Matching that alternative keeps this
+      # linear; otherwise each line beginning with '=' would scan to the end of the file.
+      $source =~ s/^=(?!cut\b)\w.*?(?:^=cut[^\n]*|\z)//msg;
       $source =~ s/^__(?:END|DATA)__\b.*//ms;
       my $pkg;
       # Inspect declarations and literal VERSION values without loading the module.
