@@ -681,6 +681,47 @@ subtest explicit_tree_names => sub {
    $restricted->get_ok('/pan/~commit/'.$second->id.'/')->status_is(404);
 };
 
+subtest tree_cache => sub {
+   my $dir= File::Temp->newdir;
+   my $repo= CPAN::InGit->new(repo => Git::Raw::Repository->init($dir, 1));
+   my $tree= CPAN::InGit::MutableTree->new(parent => $repo);
+   $tree->set_path('cpan_ingit.json', \'{}');
+   my @ids;
+   for my $v (1..4) {
+      $tree->set_path('modules/02packages.details.txt', \"Last-Updated: unknown\n\nExample $v.00 L/LO/LOCAL/Example-$v.00.tar.gz\n");
+      push @ids, $tree->commit("Version $v", $v == 1? (create_branch => 'main') : ())->id;
+   }
+   my $cache= {};
+   my $t= Test::Mojo->new('Mojolicious');
+   CPAN::InGit::Server->mount($t->app->routes->any('/'), $repo, app => $t->app,
+      tree_cache => $cache, tree_cache_limit => 2);
+   my $get= sub($id, $version) {
+      $t->get_ok("/~commit/$id/modules/")->status_is(200)->json_is('/modules/0/version', $version);
+   };
+   $get->($ids[0], '1.00');
+   $get->(uc $ids[0], '1.00');
+   is( [ keys %$cache ], [ "~commit/$ids[0]" ], 'one entry for a commit, however its id is cased' );
+   $get->($ids[1], '2.00');
+   $get->($ids[0], '1.00');
+   $get->($ids[2], '3.00');
+   is( [ sort keys %$cache ], [ sort map "~commit/$_", @ids[0,2] ], 'least recently used tree removed' );
+   my $kept= $cache->{"~commit/$ids[0]"};
+   $get->(uc $ids[0], '1.00');
+   $get->($ids[3], '4.00');
+   is( [ sort keys %$cache ], [ sort map "~commit/$_", @ids[0,3] ], 'a lookup counts as a use' );
+   is( $cache->{"~commit/$ids[0]"}, $kept, 'cached tree was reused' );
+   $get->($_, '1.00') for (lc $ids[0]) x 3;
+   $t->get_ok('/~commit/'.('0' x 40).'/modules/')->status_is(404);
+   is( scalar keys %$cache, 2, 'missing trees are not cached' );
+
+   my $unlimited= {};
+   my $u= Test::Mojo->new('Mojolicious');
+   CPAN::InGit::Server->mount($u->app->routes->any('/'), $repo, app => $u->app,
+      tree_cache => $unlimited, tree_cache_limit => 0);
+   $u->get_ok("/~commit/$_/modules/")->status_is(200) for @ids;
+   is( scalar keys %$unlimited, 4, 'tree_cache_limit 0 means no limit' );
+};
+
 subtest mounted_urls => sub {
    my $dir= File::Temp->newdir;
    my $repo= CPAN::InGit->new(repo => Git::Raw::Repository->init($dir, 1));

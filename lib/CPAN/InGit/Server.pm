@@ -61,9 +61,17 @@ C<~tag/v1.0>, or C<~commit/OBJECT_ID>. Slashes in ref names are encoded as C<~>.
 
 =attribute tree_cache
 
-A hashref storing a cache of ArchiveTree objects.  This needs to be supplied in the stash if
-you are loading branches by name at runtime, or else it will be
-creating an ArchiveTree object on every request.
+A hashref storing a cache of ArchiveTree objects, keyed by L</tree_name>.  This needs to be
+supplied in the stash if you are loading branches by name at runtime, or else it will be
+creating an ArchiveTree object on every request.  L</mount> creates one if you don't supply it.
+Any hashref works; the time each tree was last used is recorded on the ArchiveTree itself.
+
+=attribute tree_cache_limit
+
+The maximum number of trees to keep in L</tree_cache>.  When adding a tree would exceed it,
+the least recently used trees are removed.  The default is 20.  Each tree holds its parsed
+package index, which for a full CPAN mirror is around 15MB.  C<0> means no limit, which
+allows any client to fill the server's memory by requesting many different commits.
 
 =attribute branch_head_only
 
@@ -113,11 +121,16 @@ sub archive_tree($c) {
    $c->stash->{archive_tree} //= $c->_archive_tree_for($c->tree_name);
 }
 
+# Counts uses of cached trees, to find the least recently used.
+our $cache_clock= 0;
+
 sub _archive_tree_for($c, $tree_name) {
    return undef unless defined $tree_name;
    my $cache= $c->tree_cache;
    my $object= $c->_tree_object($c->cpan_repo, $tree_name, $c->branch_head_only);
    my $current_tree= $object && eval { $c->cpan_repo->lookup_tree($object) };
+   # One cache entry per commit, however the hex digits of its id are cased
+   $tree_name= lc $tree_name if $tree_name =~ m{\A~commit/};
    my $atree= $cache->{$tree_name};
    if ($atree && (!$current_tree || $atree->tree->id ne $current_tree->id)) {
       delete $cache->{$tree_name};
@@ -131,9 +144,26 @@ sub _archive_tree_for($c, $tree_name) {
          $name =~ tr{~}{/};
          $atree->name($name);
          $cache->{$tree_name}= $atree;
+         $c->_trim_tree_cache($cache);
       }
    }
+   $atree->{_server_cache_used}= ++$cache_clock if $atree;
    return $atree;
+}
+
+# Remove the least recently used trees until the cache is within tree_cache_limit.  This only
+# runs when a tree is added, and the cache is small, so a linear scan is cheap compared to
+# loading the tree.  The tree just added has no use time yet, so it is never chosen.
+sub _trim_tree_cache($c, $cache) {
+   my $limit= $c->tree_cache_limit or return;
+   while (keys %$cache > $limit) {
+      my ($oldest, $oldest_used);
+      while (my ($k, $v)= each %$cache) {
+         my $used= $v->{_server_cache_used} // $cache_clock+1;
+         ($oldest, $oldest_used)= ($k, $used) if !defined $oldest || $used < $oldest_used;
+      }
+      delete $cache->{$oldest};
+   }
 }
 
 sub tree_name($c) {
@@ -153,6 +183,7 @@ sub tree_cache($c) {
    }
 }
 
+sub tree_cache_limit($c) { $c->stash('tree_cache_limit') // 20 }
 sub branch_head_only($c) { $c->stash('branch_head_only') }
 sub index_branches($c) { $c->stash('index_branches') }
 sub browse_dists($c) { $c->stash('browse_dists') }
@@ -167,12 +198,15 @@ sub _share_dir {
    return $dir;
 }
 
-sub _new_cache {
-   # the 'recent_limit' feature was added in 0.20
-   state $have_tree_rb_xs= eval 'use Tree::RB::XS 0.20';
+sub _new_cache($c) {
+   # the 'recent_limit' feature was added in 0.20, but 0.25 has important bug fixes
+   state $have_tree_rb_xs= eval 'use Tree::RB::XS 0.25; 1';
    my %hash;
-   tie %hash, 'Tree::RB::XS', track_recent => 1, recent_limit => 20
-      if $have_tree_rb_xs;
+   tie %hash, 'Tree::RB::XS',
+         track_recent => 1,
+         lookup_updates_recent => 1,
+         recent_limit => $c->tree_cache_limit
+      if $have_tree_rb_xs && $c->tree_cache_limit > 0;
    \%hash;
 }
 
@@ -226,6 +260,7 @@ L</serve_dist_diff> for the parameters of C<~diff>.
   # %options:
   #   archive_tree => $ArchiveTree_obj,
   #   tree_cache => $branch_cache,
+  #   tree_cache_limit => 20, # maximum number of trees to cache
   #   index_branches => 1, # optionally list local CPAN archive branches
   #   branch_head_only => 1, # only serve actual branch HEADs
   #   browse_dists => 1,     # browse and compare the contents of distributions

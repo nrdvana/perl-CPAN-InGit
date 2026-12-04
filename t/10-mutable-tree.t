@@ -44,6 +44,14 @@ subtest in_bare_repo => sub {
           call name => 'refs/heads/www_cpan_org';
        },
        'new branch' );
+   # Later commits extend the branch, each from the previous one
+   my @commits;
+   for my $n (2, 3) {
+      $mtree->set_path("example/test.txt", \"Hello $n");
+      push @commits, $mtree->commit("Commit $n");
+   }
+   is( [ $commits[1]->parents ], [ object { call id => $commits[0]->id; } ], 'third commit follows the second' );
+   is( $mtree->branch->target->id, $commits[1]->id, 'branch attribute is current' );
 };
 
 subtest in_workdir => sub {

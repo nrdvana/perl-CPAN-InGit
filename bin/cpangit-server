@@ -50,11 +50,19 @@ Serve only a single Git tree from the root path.
 
 When serving all branches, this prevents serving any Git tree which is not a current branch head.
 For example, C<< /TAG/... >> and C<< /SHA-1/... >> return 404 when this option is enabled.
+This prevents loading a potentially excessive number of ArchiveTrees into memory, e.g. if a
+client were to request the package list from I<every> git commit.
 
 =item --index-branches
 
 Show links to available local CPAN archive branches on the repository's index page.
 Disabled by default.  This has no effect when serving a single tree with C<--tree>.
+
+=item --tree-cache-limit=COUNT
+
+The number of Git trees to keep loaded in memory, each with its parsed package index.
+The default is 20, and C<0> means no limit.
+(see L<CPAN::InGit::Server/tree_cache_limit>)
 
 =item --browse-dists
 
@@ -104,6 +112,7 @@ my $max_download_size= 100 << 20;
       'branch-head-only' => \$mount_options{branch_head_only},
       'index-branches'   => \$mount_options{index_branches},
       'browse-dists'     => \$mount_options{browse_dists},
+      'tree-cache-limit=i' => \$mount_options{tree_cache_limit},
       'max-download-size=s' => sub { $max_download_size= CPAN::InGit::_parse_size($_[1]) },
       'max-files=i'      => \$CPAN::InGit::MutableTree::archive_limits{max_files},
       'max-total-size=s' => sub { $CPAN::InGit::MutableTree::archive_limits{max_total_size}= CPAN::InGit::_parse_size($_[1]) },
