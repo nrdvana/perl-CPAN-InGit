@@ -74,13 +74,36 @@ the least recently used trees are removed.  The default is 20.  Each tree holds 
 package index, which for a full CPAN mirror is around 15MB.  C<0> means no limit, which
 allows any client to fill the server's memory by requesting many different commits.
 
+=attribute serve_tags
+
+If true, serve the trees of tags as well as branches (C</~tag/NAME/> and friendly names that
+match a tag).  Disabled by default.
+
+Each distinct tree served is loaded into L</tree_cache>, along with its parsed package index
+(around 15MB for a mirror of all of CPAN), and any client can request any of them.  When clients
+request more distinct trees than L</tree_cache_limit>, they evict each other, so that every
+request loads and parses a package index again, and a mirror whose package index is older than
+its C<package_details_max_age> may download a new one from upstream each time.
+Tags are usually few, but every tag of the repository can be requested.
+
+=attribute serve_commits
+
+If true, serve the tree of any commit by its ID (C</~commit/SHA1/>, and friendly names that are
+an abbreviated commit ID).  Disabled by default.
+
+Each distinct tree served is loaded into L</tree_cache>, along with its parsed package index
+(around 15MB for a mirror of all of CPAN), and any client can request any of them.  When clients
+request more distinct trees than L</tree_cache_limit>, they evict each other, so that every
+request loads and parses a package index again, and a mirror whose package index is older than
+its C<package_details_max_age> may download a new one from upstream each time.
+Every commit in the history of the repository can be requested, so this makes it easy for a
+client to keep the cache full of trees nobody else uses.  Prefer C<serve_tags> to publish fixed
+versions of a branch.
+
 =attribute branch_head_only
 
-If true, this prevents serving files from a Git::Raw tree which is not the HEAD of a branch.
-By default, any Git sha-1, tag, or branch name may be used so long as it references a tree that
-meets the requirements for an ArchiveTree.  Restricting these to branches-only can help ensure
-that a malicious user can't pollute the cache and create excessive server load by touching every
-tree that ever existed.
+Deprecated; this is now the default.  If true, it overrides L</serve_tags> and
+L</serve_commits>, serving only the current heads of branches.
 
 =attribute index_branches
 
@@ -104,11 +127,11 @@ used by the per-tree index page.
 sub cpan_repo($c) { $c->stash('cpan_repo') }
 
 # Resolve each namespace directly, without falling back to another namespace.
-sub _tree_object($class, $repo, $tree_name, $branch_head_only=0) {
+sub _tree_object($class, $repo, $tree_name, $serve= { tag => 1, commit => 1 }) {
    return undef unless defined $tree_name
       && $tree_name =~ m{\A~(branch|tag|commit)/([^/]+)\z};
    my ($kind, $name)= ($1, $2);
-   return undef if $branch_head_only && $kind ne 'branch';
+   return undef unless $kind eq 'branch' || $serve->{$kind};
    $name =~ tr{~}{/};
    return eval {
       $kind eq 'branch'? $repo->lookup_branch($name)
@@ -150,7 +173,7 @@ sub _restrict_upstream($class, $atree) {
 sub _archive_tree_for($c, $tree_name) {
    return undef unless defined $tree_name;
    my $cache= $c->tree_cache;
-   my $object= $c->_tree_object($c->cpan_repo, $tree_name, $c->branch_head_only);
+   my $object= $c->_tree_object($c->cpan_repo, $tree_name, $c->_served_kinds);
    my $current_tree= $object && eval { $c->cpan_repo->lookup_tree($object) };
    # One cache entry per commit, however the hex digits of its id are cased
    $tree_name= lc $tree_name if $tree_name =~ m{\A~commit/};
@@ -210,7 +233,10 @@ sub tree_cache($c) {
 
 our $tree_cache_limit //= 20;
 sub tree_cache_limit($c) { $c->stash('tree_cache_limit') // $tree_cache_limit }
-sub branch_head_only($c) { $c->stash('branch_head_only') }
+sub branch_head_only($c) { !$c->serve_tags && !$c->serve_commits }
+sub serve_tags($c) { $c->stash('serve_tags') }
+sub serve_commits($c) { $c->stash('serve_commits') }
+sub _served_kinds($c) { { tag => $c->serve_tags, commit => $c->serve_commits } }
 sub index_branches($c) { $c->stash('index_branches') }
 sub browse_dists($c) { $c->stash('browse_dists') }
 sub module_index_max_rows($c) { $c->stash('module_index_max_rows') // 5000 }
@@ -289,7 +315,8 @@ L</serve_dist_diff> for the parameters of C<~diff>.
   #   tree_cache => $branch_cache,
   #   tree_cache_limit => 20, # maximum number of trees to cache
   #   index_branches => 1, # optionally list local CPAN archive branches
-  #   branch_head_only => 1, # only serve actual branch HEADs
+  #   serve_tags => 1,       # also serve the trees of tags
+  #   serve_commits => 1,    # also serve the tree of any commit
   #   browse_dists => 1,     # browse and compare the contents of distributions
 
 This class method sets up the routes for serving the mirror under a provided route.
@@ -298,15 +325,16 @@ The C<app> option supplies the owning Mojolicious application and is required fo
 multi-tree mounts, to install the C<before_routes> path-rewriting hook.
 
 If you specify 'archive_tree', that `PAN will be directly mounted at the route.
-Otherwise, all trees (or just branches if you use option C<branch_head_only>) will be mounted
-as:
+Otherwise, the current head of every branch (and the trees of tags and commits, if you enable
+L</serve_tags> or L</serve_commits>) will be mounted as:
 
   /                                                 # repository index
   /~static/...                                      # static files served publicly
   /~branch/:branch_name/*tree                       # branch, with '/' replaced by '~'
-  /~tag/:tag_name/*tree                             # tag, with '/' replaced by '~'
-  /~commit/:sha1/*tree                              # SHA-1 Hex commit ID
+  /~tag/:tag_name/*tree                             # tag, with '/' replaced by '~' (serve_tags)
+  /~commit/:sha1/*tree                              # SHA-1 Hex commit ID (serve_commits)
   /*name/*tree                                      # branch, else tag, else commit
+  /HEAD/*tree                                       # the branch checked out, if any
 
 The route's root serves a repository index; C<index_branches> enables
 branch links on that page and defaults to false.
@@ -338,6 +366,11 @@ URLs are more convenient.
 sub mount($class, $base_route, $cpan_repo, %options) {
    my $atree= $options{archive_tree};
    my $app= delete $options{app};
+   # branch_head_only (now the default) is kept for compatibility, and overrides the others
+   if (delete $options{branch_head_only}) {
+      $options{serve_tags}= $options{serve_commits}= 0;
+   }
+   my %serve= ( tag => !!$options{serve_tags}, commit => !!$options{serve_commits} );
    # Single-tree mounts also cache any configured import source branches.
    $options{branch_cache} //= $class->_new_cache($options{tree_cache_limit} // $tree_cache_limit)
       unless defined $options{tree_cache};
@@ -374,9 +407,12 @@ sub mount($class, $base_route, $cpan_repo, %options) {
    } else {
       $configured_route->get('/')->to(action => 'serve_repo_index');
       $app or croak 'Multi-tree mounts require the app => $app option';
-      $class->_install_tree_rewrite($app, $base_route, $cpan_repo, $options{branch_head_only});
+      $class->_install_tree_rewrite($app, $base_route, $cpan_repo, \%serve);
       $tree_route= $configured_route->any('/*tree_name',
-         [tree_name => $options{branch_head_only}? qr{~branch/[^/]+} : qr{~(?:branch|tag|commit)/[^/]+} ]);
+         [tree_name => do {
+            my $kinds= join '|', 'branch', grep $serve{$_}, qw( tag commit );
+            qr{~(?:$kinds)/[^/]+}
+         } ]);
    }
    $tree_route->get('/modules/02packages.details', [ format => ['txt','txt.gz'] ])
       ->to(action => 'serve_package_details');
@@ -388,7 +424,7 @@ sub mount($class, $base_route, $cpan_repo, %options) {
 
 # Resolve friendly paths before Mojo computes its routing-cache key. Stop at
 # this app's routes even when the app is embedded in another application.
-sub _install_tree_rewrite($class, $app, $base_route, $repo, $branch_head_only) {
+sub _install_tree_rewrite($class, $app, $base_route, $repo, $serve) {
    my @patterns;
    for (my $route= $base_route; ; $route= $route->parent) {
       croak 'Mount route does not belong to app' unless $route;
@@ -411,19 +447,23 @@ sub _install_tree_rewrite($class, $app, $base_route, $repo, $branch_head_only) {
          my $canonical;
          if (eval { Git::Raw::Branch->lookup($repo->git_repo, $name, 1) }) {
             $canonical= '~branch/'.join('~',@parts);
-         } elsif (!$branch_head_only) {
-            if (eval { Git::Raw::Reference->lookup("refs/tags/$name", $repo->git_repo) }) {
-               $canonical= '~tag/'.join('~',@parts);
-            }
-            elsif (@parts == 1 && $name =~ /\A[0-9a-fA-F]{6,40}\z/
-                  && (my $commit= eval { Git::Raw::Commit->lookup($repo->git_repo, $name) })
-            ) {
+         }
+         elsif ($serve->{tag} && eval { Git::Raw::Reference->lookup("refs/tags/$name", $repo->git_repo) }) {
+            $canonical= '~tag/'.join('~',@parts);
+         }
+         elsif ($serve->{commit} && @parts == 1 && $name =~ /\A[0-9a-fA-F]{6,40}\z/
+               && (my $commit= eval { Git::Raw::Commit->lookup($repo->git_repo, $name) })
+         ) {
+            $canonical= '~commit/'.$commit->id;
+         }
+         # HEAD is a friendly alias for the branch checked out, or for a detached commit
+         elsif ($name eq 'HEAD') {
+            my $git= $repo->git_repo;
+            my $head= eval { $git->is_head_detached? undef : $git->head };
+            if ($head && $head->is_branch) {
+               $canonical= '~branch/'.($head->shorthand =~ tr{/}{~}r);
+            } elsif ($serve->{commit} && (my $commit= eval { $git->head->peel('commit') })) {
                $canonical= '~commit/'.$commit->id;
-            }
-            # HEAD is a friendly alias, not an explicit branch name.
-            elsif ($name eq 'HEAD') {
-               my $commit= eval { $repo->git_repo->head->peel('commit') };
-               $canonical= '~commit/'.$commit->id if $commit;
             }
          }
          next unless $canonical;

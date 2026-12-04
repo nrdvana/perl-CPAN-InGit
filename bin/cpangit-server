@@ -47,12 +47,30 @@ Base URL from which to serve the branches or single tree.  Default is '/'.
 
 Serve only a single Git tree from the root path.
 
+=item --serve-tags
+
+When serving all branches, also serve the trees of tags, like C<< /~tag/v1.0/ >> or
+C<< /v1.0/ >>.  By default only the current head of each branch is served.
+
+Each tree served is kept in a cache (see C<--tree-cache-limit>) along with its parsed package
+index, which is around 15MB for a mirror of all of CPAN, and any client can request any tag.
+If clients request more distinct trees than the cache holds, they evict each other, and every
+request has to load and parse a package index again.
+
+=item --serve-commits
+
+When serving all branches, also serve the tree of any commit, like C<< /~commit/SHA1/ >> or
+C<< /SHA1/ >> (or an abbreviation of it).  By default only the current head of each branch is
+served.
+
+This has the same cost as C<--serve-tags>, but every commit in the history of the repository
+can be requested, so it is easy for a client to keep the cache full of trees nobody else uses,
+and make the server parse a package index on every request.  Prefer tags for publishing fixed
+versions of a branch.
+
 =item --branch-head-only
 
-When serving all branches, this prevents serving any Git tree which is not a current branch head.
-For example, C<< /TAG/... >> and C<< /SHA-1/... >> return 404 when this option is enabled.
-This prevents loading a potentially excessive number of ArchiveTrees into memory, e.g. if a
-client were to request the package list from I<every> git commit.
+Deprecated; this is now the default.  Overrides C<--serve-tags> and C<--serve-commits>.
 
 =item --index-branches
 
@@ -124,6 +142,8 @@ my $max_download_size= 100 << 20;
       'base-path|p=s'    => \$base_path,
       'tree|t=s'         => \$mount_options{archive_tree},
       'branch-head-only' => \$mount_options{branch_head_only},
+      'serve-tags'       => \$mount_options{serve_tags},
+      'serve-commits'    => \$mount_options{serve_commits},
       'index-branches'   => \$mount_options{index_branches},
       'browse-dists'     => \$mount_options{browse_dists},
       'allowed-upstreams:s' => sub { CPAN::InGit->update_allowed_upstreams($_[1]) },

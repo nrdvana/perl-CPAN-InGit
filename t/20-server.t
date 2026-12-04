@@ -475,7 +475,8 @@ subtest index_variants => sub {
    $mtree->set_path('cpan_ingit.json', \'{}');
    my $commit= $mtree->commit('Exactly 500 modules', create_branch => 'exact');
    my $t= Test::Mojo->new('Mojolicious');
-   CPAN::InGit::Server->mount($t->app->routes->any('/'), $cpan_repo, app => $t->app);
+   CPAN::InGit::Server->mount($t->app->routes->any('/'), $cpan_repo, app => $t->app,
+      serve_tags => 1, serve_commits => 1);
    $t->get_ok('/exact/modules/')->status_is(200)->json_is('/complete', JSON::PP::true)
       ->json_is('/next_after', undef)->json_is('/modules/499/name', 'Exact::M0500');
    $t->get_ok('/exact/')->status_is(200)->element_exists('#load-more[hidden]');
@@ -721,7 +722,8 @@ subtest explicit_tree_names => sub {
    my $cache= {};
    my $t= Test::Mojo->new('Mojolicious');
    $t->app->routes->get('/other')->to(cb => sub($c) { $c->render(text => 'Other route') });
-   CPAN::InGit::Server->mount($t->app->routes->any('/pan'), $repo, app => $t->app, branch_cache => $cache);
+   CPAN::InGit::Server->mount($t->app->routes->any('/pan'), $repo, app => $t->app, branch_cache => $cache,
+      serve_tags => 1, serve_commits => 1);
    $t->get_ok('/other')->status_is(200);
    my $routing_cache= $t->app->routes->cache;
    my $other_match= $routing_cache->get('GET:/other:0');
@@ -769,14 +771,52 @@ subtest explicit_tree_names => sub {
    $repo->git_repo->branch('new/branch', $first);
    $t->get_ok('/pan/new/branch/')->status_is(200);
 
-   my $restricted= Test::Mojo->new('Mojolicious');
-   CPAN::InGit::Server->mount($restricted->app->routes->any('/pan'), $repo,
-      app => $restricted->app, branch_head_only => 1);
-   $restricted->get_ok('/pan/release/v1.0/modules/')->status_is(200)->json_is('/modules/0/version', '1.00');
-   $restricted->get_ok('/pan/~branch/release~v1.0/modules/')->status_is(200);
-   $restricted->get_ok('/pan/annotated/v1.0/')->status_is(404);
-   $restricted->get_ok('/pan/~tag/release~v1.0/')->status_is(404);
-   $restricted->get_ok('/pan/~commit/'.$second->id.'/')->status_is(404);
+   # Only branch heads are served by default, and with the deprecated branch_head_only, which
+   # overrides the others
+   for my $opts ([], [ branch_head_only => 1, serve_tags => 1, serve_commits => 1 ]) {
+      my $restricted= Test::Mojo->new('Mojolicious');
+      CPAN::InGit::Server->mount($restricted->app->routes->any('/pan'), $repo, app => $restricted->app, @$opts);
+      $restricted->get_ok('/pan/release/v1.0/modules/')->status_is(200)->json_is('/modules/0/version', '1.00');
+      $restricted->get_ok('/pan/~branch/release~v1.0/modules/')->status_is(200);
+      $restricted->get_ok('/pan/annotated/v1.0/')->status_is(404);
+      $restricted->get_ok('/pan/~tag/release~v1.0/')->status_is(404);
+      $restricted->get_ok('/pan/~commit/'.$second->id.'/')->status_is(404);
+      $restricted->get_ok('/pan/'.substr($second->id, 0, 12).'/')->status_is(404);
+   }
+
+   # Each can be enabled separately
+   my $tags= Test::Mojo->new('Mojolicious');
+   CPAN::InGit::Server->mount($tags->app->routes->any('/pan'), $repo, app => $tags->app, serve_tags => 1);
+   $tags->get_ok('/pan/annotated/v1.0/modules/')->status_is(200)->json_is('/modules/0/version', '2.00');
+   $tags->get_ok('/pan/~tag/release~v1.0/modules/')->status_is(200);
+   $tags->get_ok('/pan/~commit/'.$second->id.'/')->status_is(404);
+   my $commits= Test::Mojo->new('Mojolicious');
+   CPAN::InGit::Server->mount($commits->app->routes->any('/pan'), $repo, app => $commits->app, serve_commits => 1);
+   $commits->get_ok('/pan/~commit/'.$second->id.'/modules/')->status_is(200)->json_is('/modules/0/version', '2.00');
+   $commits->get_ok('/pan/'.substr($second->id, 0, 12).'/modules/')->status_is(200);
+   $commits->get_ok('/pan/~tag/release~v1.0/')->status_is(404);
+   $commits->get_ok('/pan/annotated/v1.0/')->status_is(404);
+};
+
+subtest head_alias => sub {
+   my $dir= File::Temp->newdir;
+   my $repo= CPAN::InGit->new(repo => Git::Raw::Repository->init($dir, 1));
+   my $tree= CPAN::InGit::MutableTree->new(parent => $repo);
+   $tree->set_path('cpan_ingit.json', \'{}');
+   $tree->set_path('modules/02packages.details.txt', \"Last-Updated: unknown\n\nExample 1.00 L/LO/LOCAL/Example-1.00.tar.gz\n");
+   my $commit= $tree->commit('Release branch', create_branch => 'release/v1');
+   $repo->git_repo->head($tree->branch);
+   my $t= Test::Mojo->new('Mojolicious');
+   CPAN::InGit::Server->mount($t->app->routes->any('/pan'), $repo, app => $t->app);
+   $t->get_ok('/pan/HEAD/')->status_is(200)->text_is('h1', 'release/v1')
+      ->attr_is('main', 'data-json-url', '/pan/~branch/release~v1/modules/');
+   # A detached HEAD is a commit
+   $repo->git_repo->detach_head($commit);
+   $t->get_ok('/pan/HEAD/')->status_is(404);
+   my $commits= Test::Mojo->new('Mojolicious');
+   CPAN::InGit::Server->mount($commits->app->routes->any('/pan'), $repo, app => $commits->app, serve_commits => 1);
+   $commits->get_ok('/pan/HEAD/')->status_is(200)
+      ->attr_is('main', 'data-json-url', '/pan/~commit/'.$commit->id.'/modules/');
 };
 
 subtest tree_cache => sub {
@@ -792,7 +832,7 @@ subtest tree_cache => sub {
    my $cache= {};
    my $t= Test::Mojo->new('Mojolicious');
    CPAN::InGit::Server->mount($t->app->routes->any('/'), $repo, app => $t->app,
-      tree_cache => $cache, tree_cache_limit => 2);
+      tree_cache => $cache, tree_cache_limit => 2, serve_commits => 1);
    my $get= sub($id, $version) {
       $t->get_ok("/~commit/$id/modules/")->status_is(200)->json_is('/modules/0/version', $version);
    };
@@ -815,7 +855,7 @@ subtest tree_cache => sub {
    my $unlimited= {};
    my $u= Test::Mojo->new('Mojolicious');
    CPAN::InGit::Server->mount($u->app->routes->any('/'), $repo, app => $u->app,
-      tree_cache => $unlimited, tree_cache_limit => 0);
+      tree_cache => $unlimited, tree_cache_limit => 0, serve_commits => 1);
    $u->get_ok("/~commit/$_/modules/")->status_is(200) for @ids;
    is( scalar keys %$unlimited, 4, 'tree_cache_limit 0 means no limit' );
 };
