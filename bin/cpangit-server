@@ -64,6 +64,19 @@ The number of Git trees to keep loaded in memory, each with its parsed package i
 The default is 20, and C<0> means no limit.
 (see L<CPAN::InGit::Server/tree_cache_limit>)
 
+=item --allowed-upstreams=URL1,URL2,...
+
+=item --allowed-upstreams=+URL1,URL2,...
+
+The upstream URLs which mirror branches may download from.  The default is the public CPAN by
+https (www.cpan.org, cpan.org, cpan.metacpan.org and backpan.perl.org).  The list replaces the
+default, unless it begins with C<+>, in which case the URLs are added to it.  An empty list
+prevents downloading from any upstream.  The C<upstream_url> of a mirror is configured in its
+branch, which might have come from someone else's repository, so this lets you decide which
+hosts may be contacted.  (see L<CPAN::InGit/allowed_upstreams>)
+
+A branch whose C<upstream_url> is not allowed is served without downloading anything.
+
 =item --browse-dists
 
 Allow browsing the files of each distribution, and comparing two distributions, through URLs
@@ -112,6 +125,7 @@ my $max_download_size= 100 << 20;
       'branch-head-only' => \$mount_options{branch_head_only},
       'index-branches'   => \$mount_options{index_branches},
       'browse-dists'     => \$mount_options{browse_dists},
+      'allowed-upstreams:s' => sub { CPAN::InGit->update_allowed_upstreams($_[1]) },
       'tree-cache-limit=i' => \$mount_options{tree_cache_limit},
       'max-download-size=s' => sub { $max_download_size= CPAN::InGit::_parse_size($_[1]) },
       'max-files=i'      => \$CPAN::InGit::MutableTree::archive_limits{max_files},

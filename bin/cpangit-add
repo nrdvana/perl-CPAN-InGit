@@ -58,6 +58,17 @@ branch, so if it fails (for instance by exceeding one of the limits below) the o
 stored are unreferenced.  C<git gc> eventually removes them, or C<git gc --prune=now> right
 away.
 
+=item --allowed-upstreams=URL1,URL2,...
+
+=item --allowed-upstreams=+URL1,URL2,...
+
+The upstream URLs which mirror branches may download from.  The default is the public CPAN by
+https (www.cpan.org, cpan.org, cpan.metacpan.org and backpan.perl.org).  The list replaces the
+default, unless it begins with C<+>, in which case the URLs are added to it.  An empty list
+prevents downloading from any upstream.  The C<upstream_url> of a mirror is configured in its
+branch, which might have come from someone else's repository, so this lets you decide which
+hosts may be contacted.  (see L<CPAN::InGit/allowed_upstreams>)
+
 =item --max-files=COUNT
 
 =item --max-total-size=SIZE
@@ -78,6 +89,7 @@ GetOptions(
    'git-dir=s'  => \(my $git_dir= $ENV{GIT_DIR} // '.'),
    'branch=s'   => \my $branch_name,
    'local'      => \my $local,
+   'allowed-upstreams:s' => sub { CPAN::InGit->update_allowed_upstreams($_[1]) },
    'max-files=i'      => \$CPAN::InGit::MutableTree::archive_limits{max_files},
    'max-total-size=s' => sub { $CPAN::InGit::MutableTree::archive_limits{max_total_size}= CPAN::InGit::_parse_size($_[1]) },
    'max-file-size=s'  => sub { $CPAN::InGit::MutableTree::archive_limits{max_file_size}= CPAN::InGit::_parse_size($_[1]) },

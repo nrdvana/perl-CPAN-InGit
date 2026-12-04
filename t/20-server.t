@@ -11,6 +11,9 @@ use Mojo::Server::PSGI;
 use Time::Piece;
 use CPAN::InGit;
 use CPAN::InGit::Server;
+
+# Several tests use mirrors whose upstream refuses connections, so a fetch is an error (500)
+CPAN::InGit->update_allowed_upstreams('+http://127.0.0.1:1/');
 use Git::Raw;
 use v5.36;
 
@@ -501,7 +504,7 @@ subtest index_variants => sub {
    # repo_web_url links the commit ID to the web interface of the repository
    for (['https://git.example/me/pan/', 'https://git.example/me/pan/commit/%s'],
         ['https://git.example/cgit/pan/commit/?id={commit}', 'https://git.example/cgit/pan/commit/?id=%s'],
-        ['javascript:alert(1)', undef],
+        ['javascript:void(0)', undef],
         ['https://git.example/me/pan', 'https://git.example/me/pan/commit/%s', 'https://git.example/me/pan/tree/web'],
    ) {
       my ($config, $expect, $branch_url)= @$_;
@@ -578,9 +581,45 @@ subtest unsafe_author_paths => sub {
    $plain->commit('Plain archive', create_branch => 'plain');
    my $browse= Test::Mojo->new('Mojolicious');
    CPAN::InGit::Server->mount($browse->app->routes->any('/'), $repo, app => $browse->app, browse_dists => 1);
-   $browse->get_ok('/plain/authors/id/%3Csvg%20onload=alert(1)%3E/Foo-1.tar.gz/~diff?to=A/AB/ABC/Foo-2.tar.gz&as=x')
-      ->status_is(404)->content_like(qr/<svg/)
+   $browse->get_ok('/plain/authors/id/%3Cb%3Emarkup%3C/b%3E/Foo-1.tar.gz/~diff?to=A/AB/ABC/Foo-2.tar.gz&as=x')
+      ->status_is(404)->content_like(qr{<b>markup</b>})
       ->content_type_like(qr{^text/plain})->header_is('X-Content-Type-Options', 'nosniff');
+};
+
+subtest unlisted_upstream => sub {
+   is( [ grep /127\.0\.0\.1/, @CPAN::InGit::allowed_upstreams ], [ 'http://127.0.0.1:1/' ],
+      'this test file allows only its unreachable upstream besides the defaults' );
+   my $dir= File::Temp->newdir;
+   my $repo= CPAN::InGit->new(repo => Git::Raw::Repository->init($dir, 1));
+   my $mtree= CPAN::InGit::MutableTree->new(parent => $repo);
+   $mtree->set_path('cpan_ingit.json', \'{"upstream_url":"http://upstream.invalid/cpan/","upstream_backup_url":"http://backup.invalid/cpan/","autofetch":1,"package_details_max_age":1e9}');
+   $mtree->set_path('modules/02packages.details.txt', \$package_details_txt);
+   $mtree->set_path('authors/id/A/AB/ABC/Committed-1.0.tar.gz', \'Committed');
+   $mtree->commit('Mirror of an unlisted upstream', create_branch => 'unlisted');
+   my @fetched;
+   no warnings 'redefine';
+   local *CPAN::InGit::MirrorTree::fetch_upstream_file= sub ($tree, $path, %opts) { push @fetched, $path; \'Fetched' };
+   my @warnings;
+   Log::Any::Adapter->set({ lexically => \my $guard }, 'Capture', text => \@warnings, log_level => 'warning');
+   for my $single (0, 1) {
+      my $t= Test::Mojo->new('Mojolicious');
+      CPAN::InGit::Server->mount($t->app->routes->any('/'), $repo, app => $t->app,
+         $single? (archive_tree => $repo->get_archive_tree('unlisted')) : ());
+      my $base= $single? '' : '/unlisted';
+      $t->get_ok("$base/authors/id/A/AB/ABC/Committed-1.0.tar.gz")->status_is(200)->content_is('Committed');
+      $t->get_ok("$base/authors/id/A/AB/ABC/Missing-1.0.tar.gz")->status_is(404);
+      $t->get_ok("$base/modules/02packages.details.txt")->status_is(200);
+   }
+   is( \@fetched, [], 'nothing fetched from an upstream which is not allowed' );
+   like( join("\n", @warnings), qr/Disabling autofetch of tree 'unlisted'.*upstream\.invalid/, 'warns about the upstream' );
+   like( join("\n", @warnings), qr/Ignoring upstream_backup_url/, 'and the backup upstream' );
+
+   # The person running the server can allow it
+   $repo->update_allowed_upstreams('+http://upstream.invalid/cpan/');
+   my $t= Test::Mojo->new('Mojolicious');
+   CPAN::InGit::Server->mount($t->app->routes->any('/'), $repo, app => $t->app);
+   $t->get_ok('/unlisted/authors/id/A/AB/ABC/Missing-1.0.tar.gz')->status_is(200)->content_is('Fetched');
+   is( \@fetched, [ 'authors/id/A/AB/ABC/Missing-1.0.tar.gz' ], 'fetched from the allowed upstream' );
 };
 
 subtest checked_out_branch => sub {
@@ -598,7 +637,7 @@ subtest checked_out_branch => sub {
    $index->write;
    $git_repo->checkout($commit->tree, { checkout_strategy => { force => 1 } });
    # Uncommitted work staged in the index
-   mkfile("$dir/modules/02packages.details.txt", "Staged secret\n");
+   mkfile("$dir/modules/02packages.details.txt", "Staged change\n");
    $index->add('modules/02packages.details.txt');
    $index->write;
    ok( $repo->get_archive_tree('main')->use_workdir, 'the checked-out branch normally uses the workdir' );
@@ -613,7 +652,7 @@ subtest checked_out_branch => sub {
    ok( !-e "$dir/authors", 'nothing written to the working directory' );
    my $reopened= Git::Raw::Repository->open("$dir");
    ok( !$reopened->index->find('authors/id/A/AB/ABC/Fetched-1.0.tar.gz'), 'nothing staged in the index' );
-   is( $reopened->index->find('modules/02packages.details.txt')->blob->content, "Staged secret\n", 'staged work untouched' );
+   is( $reopened->index->find('modules/02packages.details.txt')->blob->content, "Staged change\n", 'staged work untouched' );
 
    like( dies { CPAN::InGit::Server->mount(Mojolicious->new->routes->any('/'), $repo,
          archive_tree => $repo->get_archive_tree('main')) },

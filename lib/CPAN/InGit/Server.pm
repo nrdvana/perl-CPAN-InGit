@@ -36,6 +36,7 @@ BEGIN { *_is_unsafe_path= *CPAN::InGit::MutableTree::_is_unsafe_path; }
 use File::ShareDir ();
 use Mojo::File 'path';
 use Mojo::Util 'url_escape';
+use Mojo::URL;
 use Mojo::Date;
 use Mojolicious::Static;
 use Mojo::Base 'Mojolicious::Controller';
@@ -124,6 +125,28 @@ sub archive_tree($c) {
 # Counts uses of cached trees, to find the least recently used.
 our $cache_clock= 0;
 
+# The upstream_url of a mirror comes from its branch, which might have been fetched from someone
+# else, and the server would request it on behalf of anonymous clients and return the response.
+# Serve a mirror whose upstream the person running the server didn't allow (see
+# CPAN::InGit->allowed_upstreams) without fetching anything, rather than failing requests.
+sub _restrict_upstream($class, $atree) {
+   return $atree unless $atree->can('upstream_url') && defined $atree->upstream_url;
+   my $repo= $atree->parent;
+   if (defined $atree->upstream_backup_url
+      && !$repo->is_allowed_upstream($atree->upstream_backup_url)
+   ) {
+      $log->warnf("Ignoring upstream_backup_url '%s' of tree '%s', which is not an allowed upstream",
+         $atree->upstream_backup_url, $atree->name);
+      $atree->upstream_backup_url(undef);
+   }
+   if ($atree->autofetch && !$repo->is_allowed_upstream($atree->upstream_url)) {
+      $log->warnf("Disabling autofetch of tree '%s', because upstream_url '%s' is not an allowed upstream",
+         $atree->name, $atree->upstream_url);
+      $atree->autofetch(0);
+   }
+   return $atree;
+}
+
 sub _archive_tree_for($c, $tree_name) {
    return undef unless defined $tree_name;
    my $cache= $c->tree_cache;
@@ -144,6 +167,7 @@ sub _archive_tree_for($c, $tree_name) {
          (my $name= $tree_name) =~ s{^~[^/]+/}{};
          $name =~ tr{~}{/};
          $atree->name($name);
+         $c->_restrict_upstream($atree);
          $cache->{$tree_name}= $atree;
          $c->_trim_tree_cache($cache);
       }
@@ -287,6 +311,9 @@ as:
 The route's root serves a repository index; C<index_branches> enables
 branch links on that page and defaults to false.
 
+A mirror whose C<upstream_url> is not allowed by L<CPAN::InGit/allowed_upstreams> is served
+without fetching anything from upstream.
+
 C<browse_dists> enables the L</Distribution Contents> routes, and defaults to false.
 Without it, a path beyond the file name of a distribution archive is not found, and the
 index links each distribution to its archive file.  Browsing and comparing the contents of
@@ -343,6 +370,7 @@ sub mount($class, $base_route, $cpan_repo, %options) {
       # A mirror's autofetch would write files chosen by clients into the working directory
       croak "Can't serve an ArchiveTree which uses the working directory; use get_archive_tree(\$name, use_workdir => 0)"
          if $atree->use_workdir;
+      $class->_restrict_upstream($atree);
    } else {
       $configured_route->get('/')->to(action => 'serve_repo_index');
       $app or croak 'Multi-tree mounts require the app => $app option';

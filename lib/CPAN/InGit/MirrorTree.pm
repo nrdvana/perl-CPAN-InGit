@@ -165,6 +165,9 @@ or a character other than ASCII letters, digits, and C<< _ . + ~ @ , = - >> (whi
 escaping in a URL, and are enough for every file name on CPAN).  With C<undef_if_404>, such a
 path returns C<undef> instead, as if it didn't exist upstream.
 
+Dies if L</upstream_url> is not allowed by L<CPAN::InGit/allowed_upstreams>, and skips
+L</upstream_backup_url> if it is not allowed.
+
 =cut
 
 sub fetch_upstream_file($self, $path, %options) {
@@ -178,12 +181,24 @@ sub fetch_upstream_file($self, $path, %options) {
       return undef if $options{undef_if_404};
       croak "Can't fetch '$path' from upstream: unsupported characters in path";
    }
+   # The upstream URL comes from the branch, but the person running the program decides
+   # which hosts may be contacted.
+   my $repo= $self->parent;
+   croak sprintf("The upstream_url '%s' of tree '%s' is not an allowed upstream;"
+         ." add it with --allowed-upstreams=+URL (see CPAN::InGit allowed_upstreams)",
+         $self->upstream_url, $self->name)
+      unless $repo->is_allowed_upstream($self->upstream_url);
    my $url= $self->upstream_url . $path;
    my $tx= $self->parent->useragent->get($url);
    $log->debugf(" GET %s -> %s %s", $url, $tx->result->code, $tx->result->message);
    unless ($tx->result->is_success) {
-      if ($self->upstream_backup_url && $path =~ m{^authors/id/}) {
-         my $url2= $self->upstream_backup_url . $path;
+      my $backup= $self->upstream_backup_url;
+      if ($backup && $path =~ m{^authors/id/} && !$repo->is_allowed_upstream($backup)) {
+         $log->warnf("Not trying upstream_backup_url '%s' of tree '%s', which is not an allowed upstream",
+            $backup, $self->name);
+      }
+      elsif ($backup && $path =~ m{^authors/id/}) {
+         my $url2= $backup . $path;
          my $tx2= $self->parent->useragent->get($url2);
          $log->debugf(" GET %s -> %s %s", $url2, $tx2->result->code, $tx2->result->message);
          return \$tx2->result->body

@@ -139,6 +139,17 @@ are not being checked.
 
 Ask the server for a newer CVE list regardless of the age of the file.
 
+=item --allowed-upstreams=URL1,URL2,...
+
+=item --allowed-upstreams=+URL1,URL2,...
+
+The upstream URLs which mirror branches may download from.  The default is the public CPAN by
+https (www.cpan.org, cpan.org, cpan.metacpan.org and backpan.perl.org).  The list replaces the
+default, unless it begins with C<+>, in which case the URLs are added to it.  An empty list
+prevents downloading from any upstream.  The C<upstream_url> of a mirror is configured in its
+branch, which might have come from someone else's repository, so this lets you decide which
+hosts may be contacted.  (see L<CPAN::InGit/allowed_upstreams>)
+
 =item --no-fetch
 
 Never use the network.  Use the CVE list file as it is (failing if there is none) and don't
@@ -180,6 +191,7 @@ GetOptions(
    'cve-file=s'          => \my $cve_file,
    'refresh'             => \my $refresh,
    'fetch!'              => \(my $fetch= 1),
+   'allowed-upstreams:s' => sub { CPAN::InGit->update_allowed_upstreams($_[1]) },
    'cve!'                => \(my $use_cve= 1),
    'verbose|v'           => sub { ++$log_level },
    'quiet|q'             => sub { --$log_level if $log_level; ++$quiet },

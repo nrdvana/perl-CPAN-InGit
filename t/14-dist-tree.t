@@ -106,10 +106,10 @@ subtest new_from_archive => sub {
    is( ($bare->changes_file)[0], 'NEWS.md', 'changes_file by another name' );
 
    my $unsafe= CPAN::InGit::DistTree->new_from_archive(parent => $cpan_repo, filename => 'Link-1.tar.gz',
-      data => \make_archive('Link-1/a' => 'a', 'Link-1/out' => { link => '../../etc/passwd' }));
+      data => \make_archive('Link-1/a' => 'a', 'Link-1/out' => { link => '../../outside' }));
    like( dies { $unsafe->check_symlinks }, qr/Unsafe symlink 'out'/, 'symlink escaping the distribution' );
    for (
-      [ 'Unsafe archive path'       => 'X-1/../../evil' => 'x' ],
+      [ 'Unsafe archive path'       => 'X-1/../../escaped' => 'x' ],
       [ 'Unsafe archive path'       => 'X-1/.git/config' => 'x' ],
    ) {
       my ($err, @files)= @$_;
