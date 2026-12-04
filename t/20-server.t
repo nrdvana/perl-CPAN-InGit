@@ -329,7 +329,7 @@ END
    # Browsing the files of a distribution, which are found without the wrapper directory
    {
       no warnings 'redefine';
-      local *CPAN::InGit::DistTree::_read_tar= sub { die 'Unexpected archive re-extraction' };
+      local *CPAN::InGit::MutableTree::import_from_archive= sub { die 'Unexpected archive re-extraction' };
       $t->get_ok("$source_archive/lib/Example.pm")->status_is(200)->content_is("package Example;\n");
       $t->get_ok("$source_archive/")->status_is(200);
    }

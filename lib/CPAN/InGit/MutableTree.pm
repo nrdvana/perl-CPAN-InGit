@@ -37,8 +37,15 @@ BEGIN {
    # Once Git::Raw is fixed upstream, this can go away.
 }
 use Git::Raw::Index;
+use List::Util ();
 use Scalar::Util 'blessed';
 use v5.36;
+
+# Default limits of import_from_archive.  0 means no limit.
+our %archive_limits;
+$archive_limits{max_files}      //= 40_000;  # Paws has 30_166!
+$archive_limits{max_total_size} //= 200 << 20; # Excludes a few containing massive databases;
+$archive_limits{max_file_size}  //= 30 << 20;  # if you need them, just raise the limits.
 
 =attribute parent
 
@@ -270,7 +277,8 @@ sub set_path($self, $path, $data, %opts) {
       }
       # Index mutations are in memory until written.  Persist them even when the
       # caller leaves committing to the user (as cpangit-add does on HEAD).
-      $index->write;
+      # (import_from_archive writes it once after all of its files)
+      $index->write unless $self->{_defer_index_write};
    }
    else {
       my $node= ($self->{_changes} //= {});
@@ -418,6 +426,272 @@ sub _mkfile($path, $scalarref, $mode) {
    $fh->close or die "close($path): $!";
    chmod($mode & 0777, $path) || die "chmod($path, $mode): $!"
       if defined $mode && $mode != 0100644;
+}
+
+=method import_from_archive
+
+  $tree->import_from_archive(\$archive_bytes, %options);
+
+Unpack a tar (optionally compressed with gzip, bzip2, or xz if L<IO::Uncompress::UnXz> is
+installed) or zip archive into the tree.  The files are streamed into Git's object storage one
+at a time, so memory use is about the size of the largest file rather than the whole archive.
+
+Directory entries are ignored, and paths are added to the tree exactly as they appear in the
+archive (minus a leading C<./>).  This dies if a member is anything other than a file,
+directory or symlink, or has an unsafe path such as C<..> or C<.git>.
+
+With L</use_workdir>, the whole archive is first written to object storage and checked, and
+then the files are written to the working directory and index, reading each back from
+storage.  So, a failure while reading the archive changes nothing in the tree or working
+directory, though it leaves the objects stored so far for C<git gc> to remove.
+
+Options:
+
+=over
+
+=item path
+
+Directory within the tree to unpack into.  The default is the root of the tree.
+
+=item overwrite
+
+What to do when a file of the archive collides with another file of the archive (the same
+path, or a path which is a file in one place and a directory in another) or with something
+already in the tree.  C<'die'> (the default) dies before the tree is changed.  C<1> replaces
+the earlier file (or directory), and C<0> preserves it and ignores the new one.
+
+=item max_files
+
+=item max_total_size
+
+=item max_file_size
+
+Limits on the number of files (and symlinks), the total number of uncompressed bytes read from
+the archive (for tar this includes headers and padding), and the size of any one file.  When a
+limit is exceeded this dies with a L<CPAN::InGit::ArchiveLimit> exception.  The defaults come
+from C<%CPAN::InGit::MutableTree::archive_limits>, which initially allows 10000 files, 256 MiB
+total, and 32 MiB per file.  A limit of C<0> disables it.
+
+=item name
+
+The name of the archive, for error messages.
+
+=back
+
+=cut
+
+sub import_from_archive($self, $archive, %opts) {
+   my %limit= map +($_ => $opts{$_} // $archive_limits{$_}), keys %archive_limits;
+   my $overwrite= $opts{overwrite} // 'die';
+   croak "Invalid 'overwrite' option '$overwrite'" unless $overwrite =~ /\A(?:die|0|1)\z/;
+   my $label= $opts{name} // 'archive';
+   my $dest= $opts{path} // '';
+   $dest =~ s{\A/+|/+\z}{}g;
+   $dest =~ s{/+}{/}g;
+   _check_path($dest);
+   ref $archive eq 'SCALAR' or croak "Archive must be a scalar ref of bytes";
+   my $repo= $self->git_repo;
+
+   # Phase 1: stream the files into object storage, collecting { name => [ $blob, $mode ] | {...} }
+   my (%files, $file_count);
+   my $add= sub ($path, $content, $mode) {
+      $path =~ s{\A(?:\./)+}{};
+      croak "Unsafe archive path '$path' in $label"
+         if _is_unsafe_path($path) || grep $_ eq '', split m{/}, $path, -1;
+      CPAN::InGit::ArchiveLimit->throw($label, max_files => $limit{max_files})
+         if $limit{max_files} && ++$file_count > $limit{max_files};
+      my @dirs= split m{/}, $path;
+      my $name= pop @dirs;
+      my ($node, $prefix)= (\%files, '');
+      for (@dirs) {
+         $prefix .= length $prefix? "/$_" : $_;
+         if (ref $node->{$_} eq 'ARRAY') {
+            return unless _archive_conflict($overwrite, "Conflicting archive paths '$prefix' and '$path' in $label");
+            $node->{$_}= {};
+         }
+         $node= ($node->{$_} //= {});
+      }
+      if (exists $node->{$name}) {
+         return unless _archive_conflict($overwrite, ref $node->{$name} eq 'HASH'
+            ? "Conflicting archive paths '$path' and '$path/...' in $label"
+            : "Duplicate archive path '$path' in $label");
+      }
+      $node->{$name}= [ Git::Raw::Blob->create($repo, $$content), $mode ];
+   };
+   if ($$archive =~ /\APK[\x03\x05\x07]/) {
+      _stream_zip($archive, $label, \%limit, $add);
+   } else {
+      _stream_tar($archive, $label, \%limit, $add);
+   }
+   my %flat;
+   my $flatten; $flatten= sub ($node, $prefix) {
+      for (keys %$node) {
+         ref $node->{$_} eq 'HASH'? $flatten->($node->{$_}, "$prefix$_/") : ($flat{"$prefix$_"}= $node->{$_});
+      }
+   };
+   $flatten->(\%files, '');
+   undef $flatten;
+   croak "No files in $label" unless keys %flat;
+
+   # Phase 2: find collisions with what is already in the tree, before changing anything
+   my $workdir= $self->use_workdir? $repo->workdir =~ s{/\z}{}r : undef;
+   my %kind; # path => 'file' | 'dir' | ''
+   my $kind_of= sub ($p) {
+      $kind{$p} //= do {
+         my $ent= $self->get_path($p);
+         my $k= !$ent? '' : $ent->[1] == 0040000? 'dir' : 'file';
+         if (!length $k && defined $workdir && lstat "$workdir/$p") {
+            $k= -d _? 'dir' : 'file'; # untracked, but would be overwritten
+         }
+         $k
+      };
+   };
+   my (@write, %remove);
+   FILE: for my $rel (sort keys %flat) {
+      my $path= length $dest? "$dest/$rel" : $rel;
+      my @parts= split m{/}, $path;
+      for my $i (0 .. $#parts) {
+         my $p= join '/', @parts[0..$i];
+         my $k= $kind_of->($p) or last; # nothing beneath a missing path exists either
+         next if $k eq 'dir' && $i < $#parts;
+         next if $k eq 'file' && $i == $#parts && $overwrite eq '1'; # simply replaced
+         next FILE unless _archive_conflict($overwrite, "Can't unpack $label: '$p' already exists");
+         $remove{$p}= 1;
+         last;
+      }
+      push @write, [ $path, @{ $flat{$rel} } ];
+   }
+   # Symlinks written to a working directory must stay inside it
+   if (defined $workdir) {
+      _check_symlink_target($_->[0], $_->[1]) for grep $_->[2] == 0120000, @write;
+   }
+
+   # Phase 3: apply.  For a working directory, this reads each file back out of storage.
+   local $self->{_defer_index_write}= 1;
+   my $ok= eval {
+      $self->set_path($_, undef) for sort keys %remove;
+      $self->set_path($_->[0], $_->[1], mode => $_->[2]) for @write;
+      1;
+   };
+   my $err= $@;
+   $repo->index->write if defined $workdir;
+   die $err unless $ok;
+   return $self;
+}
+
+# Returns true to replace the earlier path, false to keep it, or dies, according to 'overwrite'
+sub _archive_conflict($overwrite, $message) {
+   croak $message if $overwrite eq 'die';
+   return $overwrite;
+}
+
+sub _stream_tar($archive, $label, $limit, $add) {
+   require Archive::Tar;
+   require IO::Uncompress::AnyUncompress;
+   # Decompress here rather than letting Archive::Tar do it, so that every uncompressed byte
+   # gets counted, before it is held in memory.
+   my $z= IO::Uncompress::AnyUncompress->new($archive, Transparent => 1, MultiStream => 1)
+      or croak "Cannot read $label: $IO::Uncompress::AnyUncompress::AnyUncompressError";
+   my $reader= CPAN::InGit::MutableTree::_LimitedReader->new($z, $label, $limit->{max_total_size});
+   local $Archive::Tar::error= '';
+   local $Archive::Tar::RESOLVE_SYMLINK= 'none'; # else it keeps the handle to re-read the archive
+   my $next= Archive::Tar->iter($reader, 0, {
+      # Called with the header of each entry, before its data is read
+      filter_cb => sub ($entry) {
+         CPAN::InGit::ArchiveLimit->throw($label, max_file_size => $limit->{max_file_size})
+            if $limit->{max_file_size} && $entry->size > $limit->{max_file_size};
+         1;
+      },
+   }) or croak "Cannot read $label: ".Archive::Tar->error;
+   while (my $entry= $next->()) {
+      my $name= $entry->full_path;
+      if ($entry->is_dir) {
+         # Git doesn't store directories, only the files in them
+      } elsif ($entry->is_file) {
+         $add->($name, $entry->get_content_by_ref, $entry->mode & 0111? 0100755 : 0100644);
+      } elsif ($entry->is_symlink) {
+         $add->($name, \$entry->linkname, 0120000);
+      } else {
+         croak "Unsupported TAR entry '$name' in $label";
+      }
+   }
+   croak "Cannot read $label: $Archive::Tar::error" if length $Archive::Tar::error;
+}
+
+sub _stream_zip($archive, $label, $limit, $add) {
+   require IO::Uncompress::Unzip;
+   my $zip= IO::Uncompress::Unzip->new($archive, Transparent => 0, Strict => 1)
+      or croak "Cannot read $label: $IO::Uncompress::Unzip::UnzipError";
+   my ($stream, $total)= (1, 0);
+   for (; $stream > 0; $stream= $zip->nextStream) {
+      my $name= $zip->getHeaderInfo->{Name};
+      my ($chunk, $content, $read)= ('', '');
+      while (($read= $zip->read($chunk)) > 0) {
+         CPAN::InGit::ArchiveLimit->throw($label, max_total_size => $limit->{max_total_size})
+            if $limit->{max_total_size} && ($total += $read) > $limit->{max_total_size};
+         CPAN::InGit::ArchiveLimit->throw($label, max_file_size => $limit->{max_file_size})
+            if $limit->{max_file_size} && length($content) + $read > $limit->{max_file_size};
+         $content .= $chunk;
+      }
+      croak "Cannot read $label: $IO::Uncompress::Unzip::UnzipError" if $read < 0;
+      next if $name =~ m{/\z}; # directory
+      $add->($name, \$content, 0100644);
+   }
+   croak "Cannot read $label: $IO::Uncompress::Unzip::UnzipError" if $stream < 0;
+}
+
+# A read-only handle which Archive::Tar can read from, which counts the bytes read from the
+# decompressor and dies before holding more than the limit in memory.  (Archive::Tar reads
+# each file's data with a single read, so the reads have to be broken into chunks here)
+package CPAN::InGit::MutableTree::_LimitedReader {
+   use parent -norequire, 'IO::Handle';
+   sub new($class, $in, $label, $limit) {
+      bless { in => $in, label => $label, limit => $limit, total => 0 }, $class;
+   }
+   sub read {
+      my ($self, undef, $len, $offset)= @_;
+      my $buf= \$_[1];
+      $$buf= '' unless defined $$buf;
+      substr($$buf, $offset // 0)= '';
+      my $got= 0;
+      while ($got < $len) {
+         my $n= $self->{in}->read(my $chunk, List::Util::min($len - $got, 1 << 20));
+         Carp::croak("Cannot read $self->{label}: $IO::Uncompress::AnyUncompress::AnyUncompressError")
+            if $n < 0;
+         last if $n == 0;
+         CPAN::InGit::ArchiveLimit->throw($self->{label}, max_total_size => $self->{limit})
+            if $self->{limit} && ($self->{total} += $n) > $self->{limit};
+         $$buf .= $chunk;
+         $got += $n;
+      }
+      return $got;
+   }
+}
+
+package CPAN::InGit::ArchiveLimit {
+   use overload '""' => sub { $_[0]{message} }, fallback => 1;
+
+=head1 CPAN::InGit::ArchiveLimit
+
+The exception thrown by L</import_from_archive> when an archive exceeds a limit.  It
+stringifies to the error message, and has methods C<limit> (the name of the option, such as
+C<max_file_size>), C<value> (the limit that was exceeded), and C<archive> (the name of the
+archive).
+
+=cut
+
+   sub new($class, %fields) {
+      my ($archive, $limit, $value)= @fields{qw( archive limit value )};
+      bless { archive => $archive, limit => $limit, value => $value,
+         message => "$archive exceeds the $limit limit of $value\n" }, $class;
+   }
+   sub throw($class, $archive, $limit, $value) {
+      die $class->new(archive => $archive, limit => $limit, value => $value);
+   }
+   sub archive($self) { $self->{archive} }
+   sub limit($self)   { $self->{limit} }
+   sub value($self)   { $self->{value} }
+   sub message($self) { $self->{message} }
 }
 
 =method check_new_paths

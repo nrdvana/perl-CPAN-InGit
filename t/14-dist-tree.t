@@ -127,7 +127,7 @@ subtest archive_tree => sub {
       }, 'get_dist' );
    {
       no warnings 'redefine';
-      local *CPAN::InGit::DistTree::_read_tar= sub { die 'unpacked again' };
+      local *CPAN::InGit::MutableTree::import_from_archive= sub { die 'unpacked again' };
       is( $source->get_dist($new_path)->tree->id, $dist->tree->id, 'second get_dist uses the cache' );
       # a different object, as another process would have
       my $again= CPAN::InGit->new(repo => "$repodir")->get_archive_tree('source')->get_dist($new_path);
@@ -153,6 +153,28 @@ subtest archive_tree => sub {
       [ { path => 'lib/Example.pm', status => 'modified', additions => 1, deletions => 1, binary => 0,
           old_id => T, new_id => T, old_mode => 0100644, new_mode => 0100644 } ],
       'diff between an archive and an unpacked dist of the main repo' );
+};
+
+subtest refused_archive_cache => sub {
+   my $path= 'A/AU/AUTHOR/Big-1.0.tar.gz';
+   my $source= $cpan_repo->create_archive_tree('big');
+   $source->set_path("authors/id/$path", \make_archive('Big-1.0/README' => 'x' x 1000));
+   $source->commit('Add Big');
+   my $refused= object { prop blessed => 'CPAN::InGit::ArchiveLimit'; call limit => 'max_file_size'; call value => 999; };
+   local $CPAN::InGit::MutableTree::archive_limits{max_file_size}= 999;
+   is( dies { $source->get_dist($path) }, $refused, 'refused by the limit' );
+   {
+      no warnings 'redefine';
+      local *CPAN::InGit::MutableTree::import_from_archive= sub { die 'unpacked again' };
+      is( dies { $source->get_dist($path) }, $refused, 'refusal is cached' );
+      my $blob_id= $source->get_path("authors/id/$path")->[0]->id;
+      is( dies { CPAN::InGit->new(repo => "$repodir")->cached_dist_tree("blob/$blob_id") }, $refused,
+         'refusal is shared, and reported by a lookup without a builder' );
+      $CPAN::InGit::MutableTree::archive_limits{max_file_size}= 500;
+      is( dies { $source->get_dist($path) }, $refused, 'still refused under a lower limit' );
+   }
+   $CPAN::InGit::MutableTree::archive_limits{max_file_size}= 1000;
+   is( $source->get_dist($path), object { call [ get_path => 'README' ] => T }, 'unpacked once the limit is raised' );
 };
 
 subtest compare => sub {

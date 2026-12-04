@@ -29,6 +29,11 @@ preferring branches over tags and commit IDs at each boundary. Explicit paths
 C</~branch/feature~demo/>, C</~tag/feature~demo/>, and C</~commit/SHA1/>
 select one namespace unambiguously. Slashes in ref names are encoded as C<~>.
 
+Note that clients have the ability to request files from within distributions, causing it to
+unpack the archives into cache.  Do not run this facing un-trusted networks if you are also
+mirroring an external URL; an attacker could trigger downloads of unlimited upstream packages
+and use unlimited disk space.
+
 =head1 OPTIONS
 
 =over
@@ -56,6 +61,24 @@ For example, C<< /TAG/... >> and C<< /SHA-1/... >> return 404 when this option i
 Show links to available local CPAN archive branches on the repository's index page.
 Disabled by default.  This has no effect when serving a single tree with C<--tree>.
 
+=item --max-download-size=SIZE
+
+The largest file that will be downloaded from the upstream of a mirror.  The default is 100M,
+which may exclude some of the larger CPAN modules.  SIZE is a number of bytes with an optional
+suffix of C<K>, C<M> or C<G>.
+
+=item --max-files=COUNT
+
+=item --max-total-size=SIZE
+
+=item --max-file-size=SIZE
+
+Limits for unpacking a distribution archive to browse or compare it: the number of files, the
+total uncompressed size, and the size of the largest file.  C<0> means no limit.  The defaults
+are 40000 files, 200M total, and 30M per file.  An archive which exceeds a limit is remembered
+in the dist cache, and not unpacked again unless the server restarts with a higher limit.
+(see L<CPAN::InGit::MutableTree/import_from_archive>)
+
 =back
 
 =cut
@@ -63,6 +86,7 @@ Disabled by default.  This has no effect when serving a single tree with C<--tre
 my $git_dir= $ENV{GIT_DIR};
 my $base_path= '/';
 my %mount_options;
+my $max_download_size= 100 << 20;
 {
    local $Getopt::Long::config= Getopt::Long::ConfigDefaults();
    Getopt::Long::Configure(qw( no_permute pass_through no_auto_abbrev ));
@@ -73,6 +97,10 @@ my %mount_options;
       'tree|t=s'         => \$mount_options{archive_tree},
       'branch-head-only' => \$mount_options{branch_head_only},
       'index-branches'   => \$mount_options{index_branches},
+      'max-download-size=s' => sub { $max_download_size= CPAN::InGit::_parse_size($_[1]) },
+      'max-files=i'      => \$CPAN::InGit::MutableTree::archive_limits{max_files},
+      'max-total-size=s' => sub { $CPAN::InGit::MutableTree::archive_limits{max_total_size}= CPAN::InGit::_parse_size($_[1]) },
+      'max-file-size=s'  => sub { $CPAN::InGit::MutableTree::archive_limits{max_file_size}= CPAN::InGit::_parse_size($_[1]) },
       'help|h'           => sub { pod2usage(1) },
    ) or pod2usage(2);
 }
@@ -86,6 +114,7 @@ die "No such GIT_DIR directory: '$git_dir'\n"
 
 my $git_repo= Git::Raw::Repository->discover($git_dir // '.');
 my $cpan_repo= CPAN::InGit->new(git_repo => $git_repo);
+$cpan_repo->useragent->max_response_size($max_download_size);
 
 # If user wants a single tree, resolve the name
 if (defined $mount_options{archive_tree}) {

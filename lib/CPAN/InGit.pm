@@ -16,6 +16,7 @@ use Archive::Tar::Constant; # for constants to be avilable at compile time
 use Scalar::Util 'blessed';
 use CPAN::InGit::MirrorTree;
 use Fcntl 'LOCK_EX';
+use JSON::PP;
 use File::Temp;
 use POSIX ();
 use Log::Any '$log';
@@ -650,6 +651,12 @@ L</dist_cache_repo> and the result is cached.  Builders are serialized by a lock
 that concurrent processes don't unpack the same archive twice.  The coderef may return
 C<undef> to cache nothing.
 
+If the coderef dies because the archive exceeds a limit (a L<CPAN::InGit::ArchiveLimit>), the
+refusal is cached too, and later calls (with or without a coderef) die with the same exception
+without unpacking the archive again.  A refusal is forgotten once that limit in
+C<%CPAN::InGit::MutableTree::archive_limits> is raised above the size that was refused, or
+disabled.
+
 =cut
 
 sub cached_dist_tree($self, $key, $builder=undef) {
@@ -659,6 +666,9 @@ sub cached_dist_tree($self, $key, $builder=undef) {
    my $refname= "refs/dists/v1/$key";
    my $ref= Git::Raw::Reference->lookup($refname, $repo);
    return $ref->target if $ref;
+   # A ref to a blob describing the limit, if this archive was refused before
+   my $refused_name= "refs/dists/v1-refused/$key";
+   _check_refused_dist($repo, $refused_name);
    return undef unless $builder;
 
    # Publish only completed trees.  Recheck after locking in case another process built it.
@@ -666,9 +676,32 @@ sub cached_dist_tree($self, $key, $builder=undef) {
    flock $lock, LOCK_EX or croak "Lock dist cache: $!";
    $ref= Git::Raw::Reference->lookup($refname, $repo);
    return $ref->target if $ref;
-   my $tree= $builder->() // return undef;
+   # limit was raised or removed since, so try again
+   _check_refused_dist($repo, $refused_name)->delete
+      if Git::Raw::Reference->lookup($refused_name, $repo);
+   my $tree;
+   unless (eval { $tree= $builder->(); 1 }) {
+      my $err= $@;
+      if (blessed($err) && $err->isa('CPAN::InGit::ArchiveLimit')) {
+         my $json= JSON::PP->new->canonical->encode({ map +($_ => $err->$_), qw( archive limit value ) });
+         Git::Raw::Reference->create($refused_name, $repo, Git::Raw::Blob->create($repo, $json), 1);
+      }
+      die $err;
+   }
+   return undef unless defined $tree;
    Git::Raw::Reference->create($refname, $repo, $tree);
    return $tree;
+}
+
+# Die if the dist was refused for exceeding a limit which hasn't been raised since.
+# Returns the ref of the refusal, if any.
+sub _check_refused_dist($repo, $refused_name) {
+   my $refused= Git::Raw::Reference->lookup($refused_name, $repo) or return undef;
+   my $info= eval { JSON::PP->new->decode($refused->target->content) } // {};
+   my $current= $CPAN::InGit::MutableTree::archive_limits{$info->{limit} // ''};
+   die CPAN::InGit::ArchiveLimit->new(%$info)
+      if $current && defined $info->{value} && $current <= $info->{value};
+   return $refused;
 }
 
 #=method parse_cpanfile_snapshot
@@ -693,6 +726,14 @@ sub cached_dist_tree($self, $key, $builder=undef) {
 #  }
 #
 #=cut
+
+# Parse a byte count for a command-line option, like "4096", "64K", "256M" or "1G"
+sub _parse_size($text) {
+   my ($n, $unit)= $text =~ /\A\s*([0-9]+)\s*([KMG]?)(?:i?B)?\s*\z/i
+      or die "Invalid size '$text'; expected a number of bytes with optional K, M or G suffix\n";
+   return $n * (1 << (10 * index('KMG', uc $unit) + 10)) if length $unit;
+   return $n;
+}
 
 sub _context {
    my $context= substr($_, pos($_), $_[0]);

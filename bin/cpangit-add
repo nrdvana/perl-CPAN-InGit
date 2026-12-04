@@ -53,6 +53,22 @@ will be resolved by the usual means, possibly using a distribution that was
 already indexed in this branch under a different author.  The action fails
 if the local-author distribution directory already exists.
 
+The archive is streamed into the repository's object storage before anything is added to the
+branch, so if it fails (for instance by exceeding one of the limits below) the objects already
+stored are unreferenced.  C<git gc> eventually removes them, or C<git gc --prune=now> right
+away.
+
+=item --max-files=COUNT
+
+=item --max-total-size=SIZE
+
+=item --max-file-size=SIZE
+
+Limits for unpacking a distribution archive: the number of files, the total uncompressed size,
+and the size of the largest file.  SIZE is a number of bytes with an optional suffix of C<K>,
+C<M> or C<G>.  C<0> means no limit.  The defaults are 40000 files, 200M total, and 30M per
+file.  (see L<CPAN::InGit::MutableTree/import_from_archive>)
+
 =back
 
 =cut
@@ -62,6 +78,9 @@ GetOptions(
    'git-dir=s'  => \(my $git_dir= $ENV{GIT_DIR} // '.'),
    'branch=s'   => \my $branch_name,
    'local'      => \my $local,
+   'max-files=i'      => \$CPAN::InGit::MutableTree::archive_limits{max_files},
+   'max-total-size=s' => sub { $CPAN::InGit::MutableTree::archive_limits{max_total_size}= CPAN::InGit::_parse_size($_[1]) },
+   'max-file-size=s'  => sub { $CPAN::InGit::MutableTree::archive_limits{max_file_size}= CPAN::InGit::_parse_size($_[1]) },
    'verbose|v'  => sub { ++$log_level },
    'quiet|q'    => sub { --$log_level if $log_level },
    'help'       => sub { pod2usage(1) },
@@ -145,12 +164,14 @@ while (!$local && @ARGV) {
 
    if ($local) {
       my ($name)= @ARGV;
+      my $is_module= $name =~ /\A\w+(?:::\w+)*\z/ && !-f $name;
+      my $bytes= $is_module? undef : slurp($name);
       my $path;
-      if ($name =~ /\A\w+(?:::\w+)*\z/ && !-f $name) {
-         $path= $atree->localize_module($name);
-      } else {
-         $path= $atree->add_local_dist($name, \slurp($name));
-      }
+      eval {
+         $path= $is_module? $atree->localize_module($name) : $atree->add_local_dist($name, \$bytes);
+         1;
+      } or die "$@"
+         ."Unreferenced intermediate data can be purged with 'git gc --prune=now'\n";
       $atree->commit("Import $path for local changes") unless $atree->use_workdir;
    } else {
       my %imported_dists;

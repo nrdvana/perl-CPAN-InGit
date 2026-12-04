@@ -693,15 +693,29 @@ register its packages in the index. Return the C<.tar.gz> author path that
 serves the unpacked distribution. Supply C<versions> as a hash of indexed
 packages and versions when importing from a known manifest.
 
+The files are streamed into the object storage of this tree's repository (see
+L<CPAN::InGit::MutableTree/import_from_archive>, whose limits apply) and checked before
+anything is added to the tree.  If that fails, the objects already stored are unreferenced,
+and C<git gc> will eventually remove them.
+
 =cut
 
 sub add_local_dist($self, $filename, $bytes, %options) {
-   my $dist= CPAN::InGit::DistTree->new_from_archive(
-      parent => $self->parent, filename => $filename, data => $bytes
-   );
+   my ($name)= CPAN::InGit::DistTree->parse_filename($filename)
+      or croak "Unsupported distribution filename '$filename'";
+   my $author_path= "L/LO/LOCAL/$name.tar.gz";
+   my $root= "authors/id/L/LO/LOCAL/$name";
+   my $meta_path= $self->meta_path_for_dist($author_path);
+   $self->check_new_paths($root, "authors/id/$author_path", $meta_path);
+
+   # Unpack into this repository (not the dist cache) so the tree can be added directly
+   my $staging= CPAN::InGit::MutableTree->new(parent => $self->parent);
+   $staging->import_from_archive($bytes, name => $filename);
+   $staging->update_tree;
+   my $tree= CPAN::InGit::DistTree->unwrap_tree($staging->tree);
+   my $dist= CPAN::InGit::DistTree->new(parent => $self->parent, name => $name, tree => $tree);
    # The files might get written to a working directory
    $dist->check_symlinks;
-   my $name= $dist->name;
    my $meta= $dist->meta->as_struct({ version => 2 });
    my $provides= $meta->{provides}= { %{ $dist->provides } };
    my $versions= $options{versions} // { map { $_ => $provides->{$_}{version} } keys %$provides };
@@ -709,11 +723,6 @@ sub add_local_dist($self, $filename, $bytes, %options) {
       croak "Invalid package index entry in $filename"
          if $pkg !~ /\A\S+\z/ || (defined $versions->{$pkg} && $versions->{$pkg} !~ /\A\S+\z/);
    }
-
-   my $author_path= "L/LO/LOCAL/$name.tar.gz";
-   my $root= "authors/id/L/LO/LOCAL/$name";
-   my $meta_path= $self->meta_path_for_dist($author_path);
-   $self->check_new_paths($root, "authors/id/$author_path", $meta_path);
 
    for my $pkg (keys %$provides) {
       if (!exists $versions->{$pkg}) {
@@ -730,7 +739,7 @@ sub add_local_dist($self, $filename, $bytes, %options) {
    my $json= CPAN::Meta->new($meta)->as_string({ version => 2 });
    $self->package_details; # Read the current index before adding any files.
    $log->info("Unpacking $filename as $author_path");
-   $self->set_path($root, $dist->files);
+   $self->set_path($root, $tree);
    $self->set_path($meta_path, \$json);
    $self->index_distribution($author_path, $versions);
    return $author_path;
