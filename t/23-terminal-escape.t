@@ -4,7 +4,7 @@ use Test2AndUtils;
 use CPAN::InGit::TerminalEscape;
 use v5.36;
 
-my $esc= sub ($bytes) { CPAN::InGit::TerminalEscape->escape($bytes) };
+my $esc= CPAN::InGit::TerminalEscape->can('_escape');
 is( $esc->("plain text\twith tab\n"), "plain text\twith tab\n", 'tab and newline unchanged' );
 is( $esc->("\e[2J\e]0;title\a"), '^[[2J^[]0;title^G', 'escape sequences made visible' );
 is( $esc->("over\rwrite \x00\x7F"), 'over^Mwrite ^@^?', 'CR, NUL and DEL' );

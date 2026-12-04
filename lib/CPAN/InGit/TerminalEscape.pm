@@ -37,8 +37,8 @@ sub apply {
    return;
 }
 
-sub escape {
-   my ($class, $bytes)= @_;
+sub _escape {
+   my ($bytes)= @_;
    $bytes =~ s{([\x00-\x08\x0B-\x1F\x7F]|\xC2[\x80-\x9F])}{
       length $1 == 2? sprintf('\u%04X', ord(substr $1, 1))
       : $1 eq "\x7F"? '^?' : '^'.chr(ord($1) + 64)
@@ -56,7 +56,7 @@ sub PUSHED {
 
 sub WRITE {
    my ($self, $buf, $fh)= @_;
-   print {$fh} ref($self)->escape($buf) or return -1;
+   print {$fh} _escape($buf) or return -1;
    return length $buf;
 }
 
