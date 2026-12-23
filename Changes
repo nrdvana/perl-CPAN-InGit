@@ -1,3 +1,6 @@
+  - cpangit-add:
+    - new option --local-version for setting a version during --local
+
 0.011 - 2026-12-04
   - Security and Resource Limits:
      - Common to the command-line tools and the server:

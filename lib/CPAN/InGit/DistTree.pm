@@ -283,7 +283,7 @@ sub _build__meta_info($self) {
       dynamic_config => 1,
       generated_by => 'CPAN::InGit',
       license => ['unknown'],
-      release_status => 'stable',
+      release_status => defined $ver && $ver =~ /_/? 'testing' : 'stable',
    });
    return [ $meta, 'synthesized' ];
 }
