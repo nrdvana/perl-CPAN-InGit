@@ -12,7 +12,7 @@ RUN apt-get update \
       gosu git ca-certificates cpanminus make \
       libio-socket-ssl-perl libgit-raw-perl libmoo-perl \
       libmojolicious-perl libmodule-metadata-perl \
-      liblog-any-perl liblog-any-adapter-tap-perl \
+      liblog-any-perl liblog-any-adapter-tap-perl libio-compress-lzma-perl \
  && rm -rf /var/lib/apt/lists \
  && cpanm CPAN::InGit \
  && rm -rf ~/.cpanm \

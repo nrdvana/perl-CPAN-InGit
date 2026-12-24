@@ -10,7 +10,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       gosu git ca-certificates cpanminus make linux-perf \
       libio-socket-ssl-perl libgit-raw-perl libmoo-perl \
-      libmojolicious-perl libmodule-metadata-perl \
+      libmojolicious-perl libmodule-metadata-perl libio-compress-lzma-perl \
       liblog-any-perl liblog-any-adapter-tap-perl \
       libtest-pod-coverage-perl libtest-pod-perl libpod-coverage-trustpod-perl \
       libdist-zilla-perl libdist-zilla-plugin-git-perl \

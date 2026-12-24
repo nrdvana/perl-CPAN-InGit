@@ -1,10 +1,14 @@
-  - cpangit-server now forwards Log::Any messages to the application logger
-    without requiring Log::Any::Adapter::MojoLog.
+0.012 - 2026-12-24
+  - cpangit-server:
+     - Remove dependency on Log::Any::Adapter::MojoLog
   - cpangit-add:
-    - new option --local-version for setting a version during --local
+     - New option --local-version for bumping the version of a module being
+       imported with --local
   - CPAN::InGit::Server:
-    - mtimes of files within generated .tar.gz is now the date of the commit,
-      falling back to 2000-01-01 in absence of a commit.
+     - mtimes of files within generated .tar.gz is now the date of the commit,
+       falling back to 2000-01-01 if lacking a commit or commit date unusable.
+  - Update dependencies in supplied tools/Dockerfile and share/Dockerfile so
+    that it builds again.
 
 0.011 - 2026-12-04
   - Security and Resource Limits:
