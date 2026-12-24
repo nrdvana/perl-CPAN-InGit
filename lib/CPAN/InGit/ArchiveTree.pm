@@ -644,20 +644,27 @@ sub get_dist($self, $author_path, %options) {
   my $bytes_ref= $tree->get_distfile($author_path);
 
 Return a scalar reference to the archive, or C<undef> if unavailable.
-For an unpacked distribution, generate the archive from its Git tree.
-Members use the committer time of the last change to the directory along
-first-parent history, or 2000-01-01 UTC without matching history.
+For an unpacked distribution, this generates a .tar.gz on the fly from its Git tree.
+The mtimes of a generated archive are set to the committer time of the most recent commit which
+changed the directory, but falls back to 2000-01-01 UTC if no matching history exists or the
+commit date is <= 0 or outside the range supported by tar.
+
 Mirrors can fetch the archive without adding it to the tree.
 
 =cut
+
+sub _tar_mtime($mtime) {
+   # The portable tar mtime field holds 11 octal digits. Keep zero as unknown.
+   return $mtime if defined $mtime && $mtime > 0 && $mtime <= 8_589_934_591;
+   return 946684800; # 2000-01-01 UTC
+}
 
 sub _dist_mtime($self, $author_path, $tree) {
    my $origin= $self->branch // $self->_archive_origin;
    my $commit= $origin && eval {
       $origin->isa('Git::Raw::Commit')? $origin : $origin->peel('commit')
    };
-   my $fallback= 946684800; # 2000-01-01 UTC
-   return $fallback unless $commit;
+   return _tar_mtime(undef) unless $commit;
    my $path= 'authors/id/'.substr($author_path, 0, -7);
    my $id= $tree->id;
    # Cache the walk for repeated downloads and conditional requests.
@@ -671,7 +678,7 @@ sub _dist_mtime($self, $author_path, $tree) {
       $mtime= $commit->time;
       ($commit)= $commit->parents;
    }
-   $self->{_dist_mtimes}{$path}= [$key, $mtime || $fallback];
+   $self->{_dist_mtimes}{$path}= [$key, _tar_mtime($mtime)];
    return $self->{_dist_mtimes}{$path}[1];
 }
 
