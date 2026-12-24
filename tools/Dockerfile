@@ -17,7 +17,7 @@ RUN apt-get update \
       libdist-zilla-plugin-ourpkgversion-perl libdist-zilla-plugin-podweaver-perl \
       nodejs \
  && rm -rf /var/lib/apt/lists \
- && cpanm Log::Any::Adapter::MojoLog Dist::Zilla::Plugin::ShareDir \
+ && cpanm Dist::Zilla::Plugin::ShareDir \
       Dist::Zilla::Plugin::Test::Pod::Coverage::Configurable \
  && rm -rf ~/.cpanm
 

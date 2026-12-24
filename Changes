@@ -1,3 +1,5 @@
+  - cpangit-server now forwards Log::Any messages to the application logger
+    without requiring Log::Any::Adapter::MojoLog.
   - cpangit-add:
     - new option --local-version for setting a version during --local
   - CPAN::InGit::Server:

@@ -183,7 +183,25 @@ my $max_cache_size= 10 << 30;
 
 # Log messages include paths requested by clients
 CPAN::InGit::TerminalEscape->apply(\*STDOUT, \*STDERR);
-Log::Any::Adapter->set( MojoLog => logger => app->log );
+
+# The better solution here is Log::Any::Adapter::MojoLog, but that isn't packaged for debian
+# and pulls in 4 additional dependencies.
+package CPAN::InGit::_MojoLogAdapter {
+   use parent 'Log::Any::Adapter::Base';
+
+   my %levels= (
+      notice => 'info', warning => 'warn',
+      critical => 'fatal', alert => 'fatal', emergency => 'fatal',
+   );
+
+   for my $method (Log::Any->logging_methods) {
+      my $level= $levels{$method} // $method;
+      __PACKAGE__->delegate_method_to_slot('logger', $method, $level);
+      no strict 'refs';
+      *{"is_$method"}= sub ($self) { $self->{logger}->is_level($level) };
+   }
+}
+Log::Any::Adapter->set( '+CPAN::InGit::_MojoLogAdapter' => logger => app->log );
 
 die "No such GIT_DIR directory: '$git_dir'\n"
    if defined $git_dir && !-d $git_dir;

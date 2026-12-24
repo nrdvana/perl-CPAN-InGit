@@ -14,7 +14,7 @@ RUN apt-get update \
       libmojolicious-perl libmodule-metadata-perl \
       liblog-any-perl liblog-any-adapter-tap-perl \
  && rm -rf /var/lib/apt/lists \
- && cpanm Log::Any::Adapter::MojoLog CPAN::InGit \
+ && cpanm CPAN::InGit \
  && rm -rf ~/.cpanm \
  && ln -s cpangit-create /usr/local/bin/create \
  && ln -s cpangit-add /usr/local/bin/add \
