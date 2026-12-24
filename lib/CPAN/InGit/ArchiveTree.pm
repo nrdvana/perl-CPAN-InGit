@@ -58,6 +58,7 @@ sub BUILD($self, $args, @) {
       unless defined $self->name;
 }
 
+has _archive_origin => ( is => 'ro' );
 has name   => ( is => 'rw' );
 has config => ( is => 'rw' );
 
@@ -644,9 +645,35 @@ sub get_dist($self, $author_path, %options) {
 
 Return a scalar reference to the archive, or C<undef> if unavailable.
 For an unpacked distribution, generate the archive from its Git tree.
+Members use the committer time of the last change to the directory along
+first-parent history, or 2000-01-01 UTC without matching history.
 Mirrors can fetch the archive without adding it to the tree.
 
 =cut
+
+sub _dist_mtime($self, $author_path, $tree) {
+   my $origin= $self->branch // $self->_archive_origin;
+   my $commit= $origin && eval {
+      $origin->isa('Git::Raw::Commit')? $origin : $origin->peel('commit')
+   };
+   my $fallback= 946684800; # 2000-01-01 UTC
+   return $fallback unless $commit;
+   my $path= 'authors/id/'.substr($author_path, 0, -7);
+   my $id= $tree->id;
+   # Cache the walk for repeated downloads and conditional requests.
+   my $key= join ':', $commit->id, $id;
+   my $cached= $self->{_dist_mtimes}{$path};
+   return $cached->[1] if $cached && $cached->[0] eq $key;
+   my $mtime;
+   while ($commit) {
+      my $entry= $commit->tree->entry_bypath($path);
+      last unless $entry && $entry->id eq $id;
+      $mtime= $commit->time;
+      ($commit)= $commit->parents;
+   }
+   $self->{_dist_mtimes}{$path}= [$key, $mtime || $fallback];
+   return $self->{_dist_mtimes}{$path}[1];
+}
 
 sub get_distfile($self, $author_path) {
    my $entry= $self->SUPER::get_path("authors/id/$author_path");
@@ -654,7 +681,7 @@ sub get_distfile($self, $author_path) {
    my $tree= $self->_unpacked_dist_dir($author_path) // return undef;
    my ($name)= $author_path =~ m{([^/]+)\.tar\.gz\z};
    my $tar= Archive::Tar->new;
-   $self->parent->add_git_tree_to_tar($tar, $name, $tree);
+   $self->parent->add_git_tree_to_tar($tar, $name, $tree, $self->_dist_mtime($author_path, $tree));
    my $raw= $tar->write;
    gzip \$raw => \my $compressed, Time => 0 or croak "gzip failed: $GzipError";
    return \$compressed;

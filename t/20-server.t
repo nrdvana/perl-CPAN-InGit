@@ -957,7 +957,8 @@ subtest etags => sub {
    $tree->set_path('authors/id/A/AB/ABC/notes.txt', \("notes\n" x 100));
    $tree->set_path('authors/id/L/LO/LOCAL/Bar-1.0.meta', \'{"name":"Bar","version":"1.0"}');
    $tree->set_path('authors/id/L/LO/LOCAL/Bar-1.0/lib/Bar.pm', \"package Bar;\n1;\n");
-   my $commit= $tree->commit('ETags', create_branch => 'main');
+   my $sig= sub { Git::Raw::Signature->new('Test', 'test@example.com', shift, 0) };
+   my $commit= $tree->commit('ETags', create_branch => 'main', committer => $sig->(1600000000));
    my $t= Test::Mojo->new('Mojolicious');
    CPAN::InGit::Server->mount($t->app->routes->any('/'), $repo, app => $t->app, serve_commits => 1);
    my $revalidate= sub ($url, $label) {
@@ -982,7 +983,17 @@ subtest etags => sub {
    my $gz= $t->tx->res->body;
    $t->get_ok('/main/authors/id/A/AB/ABC/notes.txt.gz');
    is( $t->tx->res->body, $gz, 'gzip output is reproducible' );
-   like( $revalidate->('/main/authors/id/L/LO/LOCAL/Bar-1.0.tar.gz', 'generated archive'), qr{^W/"} );
+   my $dist= 'authors/id/L/LO/LOCAL/Bar-1.0';
+   my $etag= $revalidate->("/main/$dist.tar.gz", 'generated archive');
+   like( $etag, qr{^W/"} );
+   my $original= $t->tx->res->body;
+   my $check_mtime= sub ($expected) {
+      gunzip \$t->tx->res->body => \my $raw or die $GunzipError;
+      open my $fh, '<', \$raw or die $!;
+      my @files= Archive::Tar->new->read($fh);
+      is( [map $_->mtime, @files], [$expected], 'nested file uses last directory change' );
+   };
+   $check_mtime->($commit->time);
    is( $revalidate->('/main/modules/02packages.details.txt', 'package index'),
       '"'.$tree->get_path('modules/02packages.details.txt')->[0]->id.'"', 'package index ETag' );
 
@@ -1006,12 +1017,23 @@ subtest etags => sub {
 
       # A new commit changes what is generated, and is compressed again
       $tree->set_path('modules/02packages.details.txt', \($package_details_txt =~ s/1\.01/1.02/r));
-      $tree->commit('Update index');
+      my $updated= $tree->commit('Update index', committer => $sig->(1610000000));
       for (['/main/modules/02packages.details.txt.gz', $packages_gz], ['/main/', $html], ['/main/modules/', $json]) {
          $t->get_ok($_->[0] => { 'If-None-Match' => $_->[1] })->status_is(200);
          isnt( $t->tx->res->headers->etag, $_->[1], "new ETag for $_->[0]" );
       }
       is( $gzipped, 2, 'compressed again for the new index' );
+      $t->get_ok('/~commit/'.$updated->id."/$dist.tar.gz")->status_is(200);
+      is( $t->tx->res->body, $original, 'unrelated commit preserves archive bytes' );
+      $t->get_ok("/main/$dist.tar.gz" => { 'If-None-Match' => $etag })->status_is(304);
+
+      # Restore the exact tree between requests. Only its history has changed.
+      $tree->set_path("$dist/lib/Bar.pm", \'changed');
+      $tree->commit('Change distribution', committer => $sig->(1620000000));
+      $tree->set_path("$dist/lib/Bar.pm", \"package Bar;\n1;\n");
+      $tree->commit('Restore distribution', committer => $sig->(1630000000));
+      $t->get_ok("/main/$dist.tar.gz" => { 'If-None-Match' => $etag })->status_is(200);
+      $check_mtime->(1630000000);
    }
 };
 

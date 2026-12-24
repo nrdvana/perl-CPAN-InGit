@@ -457,6 +457,7 @@ sub get_archive_tree($self, $branch_or_tag_or_id, %options) {
    return $class->new(
       parent => $self,
       tree => $tree,
+      _archive_origin => $origin // ($branch_or_tag_or_id eq 'HEAD'? $self->git_repo->head : undef),
       name => $branch? $self->local_branch_name($branch) : "$branch_or_tag_or_id",
       use_workdir => $use_workdir,
       (branch => $branch)x!!$branch,
@@ -616,7 +617,8 @@ sub lookup_tree($self, $branch_or_tag_or_id) {
 This utility function adds L<Git trees|Git::Raw::Tree> to a L<tar archve|Archive::Tar>,
 calling L</add_git_dirent_to_tar> for each entry.  C<$path> provides the name for the root
 of the tree within the archive.  C<undef> or empty string means the tree I<will be> the root of
-the archive.
+the archive. Both helpers accept an optional final modification time in Unix seconds,
+defaulting to 2000-01-01 UTC.
 
 =method add_git_dirent_to_tar
 
@@ -628,17 +630,17 @@ The C<$path> is used for the destination name instead of C<< $dirent->name >>.
 
 =cut
 
-sub add_git_tree_to_tar($self, $tar, $path, $tree) {
+sub add_git_tree_to_tar($self, $tar, $path, $tree, $mtime=946684800) {
    unless ($tree->can('entries')) {
       my $id= $tree;
       $tree = Git::Raw::Tree->lookup($self->git_repo, $id)
          or die "Can't find TREE $id referenced by '$path'";
    }
-   $self->add_git_dirent_to_tar($tar, "$path/".$_->name, $_)
+   $self->add_git_dirent_to_tar($tar, "$path/".$_->name, $_, $mtime)
       for $tree->entries;
 }
 
-sub add_git_dirent_to_tar($self, $tar, $path, $dirent) {
+sub add_git_dirent_to_tar($self, $tar, $path, $dirent, $mtime=946684800) {
    if ($dirent->type == Git::Raw::Object::BLOB()) {
       my $mode = $dirent->file_mode;
       my $blob = Git::Raw::Blob->lookup($self->git_repo, $dirent->id)
@@ -648,18 +650,18 @@ sub add_git_dirent_to_tar($self, $tar, $path, $dirent) {
          # Symlink: content is the target path
          $tar->add_data($path, $blob->content, { 
             mode => $mode,
-            mtime => 0,
+            mtime => $mtime,
             type => Archive::Tar::Constant::SYMLINK,
             linkname => $blob->content
          });
       }
       else {
          # Regular file
-         $tar->add_data($path, $blob->content, { mode => $mode, mtime => 0 });
+         $tar->add_data($path, $blob->content, { mode => $mode, mtime => $mtime });
       }
    }
    elsif ($dirent->type == Git::Raw::Object::TREE()) {
-      $self->add_git_tree_to_tar($tar, $path, $dirent->id);
+      $self->add_git_tree_to_tar($tar, $path, $dirent->id, $mtime);
    }
    else {
       warn "Omitting $path from TAR, not a BLOB or TREE";
