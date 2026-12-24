@@ -743,6 +743,24 @@ subtest branch_path_prefixes => sub {
    ok( $lookups <= 16, "a long path costs at most 16 lookups ($lookups)" );
 };
 
+# Mojo changed the routing cache key format between 9.39 and 9.55.
+# Record the keys it writes so we only need to recognize the path.
+package TestRoutingCache {
+   use parent 'Mojo::Cache';
+
+   sub set($self, $key, $value) {
+      push $self->{written_keys}->@*, $key;
+      $self->SUPER::set($key, $value);
+   }
+
+   sub match_for($self, $path) {
+      for my $key (($self->{written_keys} // [])->@*) {
+         return $self->get($key) if $key =~ m{(?:^|:)\Q$path\E(?:$|:)};
+      }
+      return undef;
+   }
+}
+
 subtest explicit_tree_names => sub {
    my $dir= File::Temp->newdir;
    my $repo= CPAN::InGit->new(repo => Git::Raw::Repository->init($dir, 1));
@@ -758,19 +776,20 @@ subtest explicit_tree_names => sub {
    $repo->git_repo->tag('annotated/v1.0', 'Annotated release', Git::Raw::Signature->now('Test', 'test@example.com'), $second);
    my $cache= {};
    my $t= Test::Mojo->new('Mojolicious');
+   $t->app->routes->cache(TestRoutingCache->new);
    $t->app->routes->get('/other')->to(cb => sub($c) { $c->render(text => 'Other route') });
    CPAN::InGit::Server->mount($t->app->routes->any('/pan'), $repo, app => $t->app, branch_cache => $cache,
       serve_tags => 1, serve_commits => 1);
    $t->get_ok('/other')->status_is(200);
    my $routing_cache= $t->app->routes->cache;
-   my $other_match= $routing_cache->get('GET:/other:0');
+   my $other_match= $routing_cache->match_for('/other');
    ok($routing_cache->max_keys > 0, 'routing cache remains enabled');
    ok($other_match, 'unrelated route is cached');
 
    $t->get_ok('/pan/release/v1.0/modules/?filter=example')->status_is(200)
       ->json_is('/modules/0/version', '1.00')->json_is('/filter', 'example');
-   ok(!$routing_cache->get('GET:/pan/release/v1.0/modules/:0'), 'friendly path is not cached');
-   ok($routing_cache->get('GET:/pan/~branch/release~v1.0/modules/:0'), 'rewritten explicit path is cached');
+   ok(!$routing_cache->match_for('/pan/release/v1.0/modules/'), 'friendly path is not cached');
+   ok($routing_cache->match_for('/pan/~branch/release~v1.0/modules/'), 'rewritten explicit path is cached');
    $t->get_ok('/pan/~branch/release~v1.0/')->status_is(200)->text_is('h1', 'release/v1.0')
       ->attr_is('main', 'data-json-url', '/pan/~branch/release~v1.0/modules/');
    $t->get_ok('/pan/~tag/release~v1.0/')->status_is(200)->text_is('h1', 'release/v1.0')
@@ -802,7 +821,8 @@ subtest explicit_tree_names => sub {
    # Retargeting a tag refreshes its ArchiveTree even with a cached route match.
    Git::Raw::Reference->create('refs/tags/release/v1.0', $repo->git_repo, $first, 1);
    $t->get_ok('/pan/~tag/release~v1.0/modules/')->status_is(200)->json_is('/modules/0/version', '1.00');
-   ok($routing_cache->get('GET:/other:0') == $other_match, 'ref changes preserve unrelated cached matches');
+   my $still_cached= $routing_cache->match_for('/other');
+   ok($other_match && $still_cached && $still_cached == $other_match, 'ref changes preserve unrelated cached matches');
 
    $t->get_ok('/pan/new/branch/')->status_is(404);
    $repo->git_repo->branch('new/branch', $first);
