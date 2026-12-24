@@ -6,7 +6,7 @@ use Archive::Tar;
 use File::Temp;
 use IO::Compress::Gzip 'gzip';
 use IO::Uncompress::Gunzip 'gunzip';
-use POSIX 'strftime';
+use Mojo::Date;
 use CPAN::InGit;
 use CPAN::InGit::Server;
 use Git::Raw;
@@ -170,7 +170,7 @@ subtest 'unpack distributions for local editing' => sub {
    is($target->get_module_dist('Regression::Private'), $other_author, 'import preserves the existing provider');
    is($target->get_module_dist('Regression::Example'), $upstream, 'import registers the indexed package');
 
-   my $now= strftime("%a, %d %b %Y %H:%M:%S GMT", gmtime);
+   my $now= Mojo::Date->new->to_string;
    my $index_text= "Last-Updated: $now\n\nRegression::Example 1.00 $upstream\n";
    gzip \$index_text => \my $index_gz or die 'gzip failed';
    my @fetched;

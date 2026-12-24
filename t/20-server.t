@@ -10,6 +10,7 @@ use IO::Uncompress::Gunzip qw(gunzip $GunzipError);
 use Test::Mojo;
 use Mojo::Server::PSGI;
 use Time::Piece;
+use Mojo::Date;
 use CPAN::InGit;
 use CPAN::InGit::Server;
 
@@ -909,7 +910,7 @@ subtest tree_cache => sub {
 
 subtest download_limit => sub {
    # A fake upstream with a newer package index than the mirror's, and any author file
-   my $new_index= $package_details_txt =~ s/^Last-Updated:.*$/'Last-Updated: '.gmtime->strftime('%a, %d %b %Y %H:%M:%S GMT')/mer;
+   my $new_index= $package_details_txt =~ s/^Last-Updated:.*$/'Last-Updated: '.Mojo::Date->new->to_string/mer;
    $new_index =~ s/1\.01/9.99/;
    gzip \$new_index => \my $new_index_gz or die;
    no warnings 'once';

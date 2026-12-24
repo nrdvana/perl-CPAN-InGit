@@ -22,7 +22,7 @@ take precedence in the indexing.
 
 use Carp;
 use Scalar::Util 'blessed';
-use POSIX 'strftime';
+use Mojo::Date;
 use Archive::Tar;
 use CPAN::Meta 2.150010;
 use IO::Compress::Gzip qw( gzip $GzipError );
@@ -246,7 +246,7 @@ sub _format_package_details($self, $details) {
    my $url= $self->canonical_url // 'cpan_mirror_ingit.local';
    my @mod_list= values %{$details->{by_module}};
    my $line_count= @mod_list;
-   my $date= strftime("%a, %d %b %Y %H:%M:%S GMT", gmtime);
+   my $date= Mojo::Date->new->to_string;
    my $content= <<~END;
       File:         02packages.details.txt
       URL:          $url

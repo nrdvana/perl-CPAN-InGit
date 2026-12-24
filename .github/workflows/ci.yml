@@ -6,12 +6,16 @@ on:
 
 jobs:
   linux:
-    name: Linux Perl ${{ matrix.perl }}
+    name: Linux Perl ${{ matrix.perl }} ${{ matrix.lc_time }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         perl: ['latest','5.36']
+        lc_time: ['C']
+        include:
+          - perl: latest
+            lc_time: de_DE.UTF-8
     steps:
       - uses: actions/checkout@v4
       - name: Set up Perl
@@ -28,8 +32,18 @@ jobs:
           && (cpm install -g || cpm install -g --show-build-log-on-failure)
       - name: Build
         run: perl Makefile.PL
+      - name: Generate German locale
+        if: matrix.lc_time == 'de_DE.UTF-8'
+        run: sudo locale-gen de_DE.UTF-8
       - name: Test
-        run: prove -lv
+        env:
+          LC_TIME: ${{ matrix.lc_time }}
+        run: |
+          unset LC_ALL
+          if [ "$LC_TIME" = de_DE.UTF-8 ]; then
+            perl -MPOSIX -e 'die "German LC_TIME unavailable" unless POSIX::strftime("%B", gmtime 0) eq "Januar"'
+          fi
+          prove -lv
   #windows:  Git::Raw doesn't compile on Windows currently
   #  name: Windows latest Perl
   #  runs-on: windows-latest
